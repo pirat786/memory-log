@@ -92,7 +92,7 @@ impl<W: Write> Write for MultiFrameZstdWriter<W> {
         let mut off = 0;
         while off < buf.len() {
             if is_cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "отменено"));
+                return Err(io::Error::other("отменено"));
             }
             let end = (off + 64 * 1024).min(buf.len());
             let n = enc.write(&buf[off..end])?;
@@ -106,7 +106,7 @@ impl<W: Write> Write for MultiFrameZstdWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         if is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "отменено"));
+            return Err(io::Error::other("отменено"));
         }
         self.enc
             .as_mut()
@@ -160,7 +160,7 @@ struct CancelProgressReader<'a, 'b, R: Read> {
 impl<'a, 'b, R: Read> Read for CancelProgressReader<'a, 'b, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "отменено"));
+            return Err(io::Error::other("отменено"));
         }
         let n = self.inner.read(buf)?;
         if n > 0 {
@@ -315,7 +315,7 @@ fn append_solid_task_stream<W: Write>(
     };
 
     if let Err(e) = builder.append_data(&mut header, &task.zip_name, &mut reader) {
-        if is_cancelled() || e.kind() == io::ErrorKind::Interrupted {
+        if is_cancelled() {
             return Err("отменено".into());
         }
         return Err(format!("ошибка упаковки {}: {e}", task.zip_name));
@@ -678,7 +678,13 @@ fn pack_solid_internal(
                                 header.set_cksum();
                                 builder
                                     .append_data(&mut header, &stored_name, &jxl_bytes[..])
-                                    .map_err(|e| format!("ошибка упаковки {stored_name}: {e}"))?;
+                                    .map_err(|e| {
+                                        if is_cancelled() {
+                                            "отменено".into()
+                                        } else {
+                                            format!("ошибка упаковки {stored_name}: {e}")
+                                        }
+                                    })?;
                                 jxl_manifest.push(JxlManifestEntry {
                                     stored: stored_name,
                                     original: task.zip_name,
@@ -770,7 +776,13 @@ fn pack_solid_internal(
                                         header.set_cksum();
                                         builder
                                             .append_data(&mut header, &zip_name, &data[..])
-                                            .map_err(|e| format!("ошибка упаковки {zip_name}: {e}"))?;
+                                            .map_err(|e| {
+                                                if is_cancelled() {
+                                                    "отменено".into()
+                                                } else {
+                                                    format!("ошибка упаковки {zip_name}: {e}")
+                                                }
+                                            })?;
                                         total_in += data.len() as u64;
                                         count += 1;
                                         progress.add(data.len() as u64);
@@ -837,7 +849,13 @@ fn pack_solid_internal(
             header.set_cksum();
             builder
                 .append_data(&mut header, dir_name, io::empty())
-                .map_err(|e| format!("ошибка добавления папки {dir_name}: {e}"))?;
+                .map_err(|e| {
+                    if is_cancelled() {
+                        "отменено".into()
+                    } else {
+                        format!("ошибка добавления папки {dir_name}: {e}")
+                    }
+                })?;
         }
         if !jxl_manifest.is_empty() {
             let manifest_bytes = serde_json::to_vec(&CodecManifest {
@@ -851,7 +869,16 @@ fn pack_solid_internal(
             header.set_cksum();
             builder
                 .append_data(&mut header, CODEC_MANIFEST_NAME, &manifest_bytes[..])
-                .map_err(|e| format!("ошибка добавления манифеста кодеков: {e}"))?;
+                .map_err(|e| {
+                    if is_cancelled() {
+                        "отменено".into()
+                    } else {
+                        format!("ошибка добавления манифеста кодеков: {e}")
+                    }
+                })?;
+        }
+        if is_cancelled() {
+            return Err("отменено".into());
         }
         Ok(())
     })();

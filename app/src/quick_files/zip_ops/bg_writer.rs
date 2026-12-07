@@ -130,7 +130,7 @@ impl BgFileWriter {
 
     fn send_full_buf(&mut self) -> io::Result<()> {
         if is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "отменено"));
+            return Err(io::Error::other("отменено"));
         }
         if self.buf.is_empty() {
             return Ok(());
