@@ -73,7 +73,7 @@ pub fn spawn(state: Arc<AppState>) {
                     return Ok(());
                 }
                 let interactive = ml_collector::interactive_desktop();
-                let sample = if interactive { windows.sample() } else { None };
+                let sample = if interactive { windows.sample_with_url(settings.record_urls) } else { None };
                 let excluded = sample.as_ref().is_some_and(|sample| settings.excludes(&sample.app));
                 let copied = if settings.clipboard_enabled && !clipboard_changed && interactive && !excluded {
                     clipboard.poll(state.clip_ignore.load(Ordering::Relaxed))
@@ -118,7 +118,7 @@ pub fn spawn(state: Arc<AppState>) {
                 if let Some(capture) = copied {
                     let known_source = capture.owner_app.is_some() || settings.excluded_apps.is_empty();
                     let app = capture.owner_app.unwrap_or_else(|| last_window_app.clone());
-                    let source = privacy.apply(ml_core::Sample { ts, app, title: String::new(), idle_secs: 0 });
+                    let source = privacy.apply(ml_core::Sample { ts, app, title: String::new(), idle_secs: 0, url: None });
                     if known_source && last_window_app != HIDDEN_APP && source.app != HIDDEN_APP
                         && !settings.excludes(&source.app)
                     {
@@ -155,12 +155,6 @@ pub fn spawn(state: Arc<AppState>) {
             if result.is_ok() && !state.is_paused() && last_system.elapsed() >= SYSTEM_TICK {
                 last_system = Instant::now();
                 let (sample, mut procs) = system.snapshot();
-                if let Ok(mut guard) = state.power_guard.lock() {
-                    if let Some(action) = guard.evaluate(sample.net_rx + sample.net_tx, sample.cpu_pct, sample.ts) {
-                        drop(guard);
-                        crate::sys_tools::execute_power_action(&action);
-                    }
-                }
                 let settings = state.cached_recording_settings();
                 procs.retain(|proc| !settings.excludes(&proc.name));
                 result = state.storage.lock().map_err(|e| e.to_string()).and_then(|st| {

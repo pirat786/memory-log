@@ -288,12 +288,4 @@ impl LiveSystemProbe {
             Ok(killed)
         }
     }
-
-    pub fn process_names(&mut self) -> HashMap<u32, String> {
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
-        self.sys.processes()
-            .iter()
-            .map(|(pid, proc_)| (pid.as_u32(), proc_.name().to_string_lossy().trim_end_matches(".exe").to_string()))
-            .collect()
-    }
 }

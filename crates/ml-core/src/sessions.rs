@@ -55,6 +55,9 @@ pub fn sessionize_with_away(
         if let Some(last) = out.last_mut() {
             if can_merge && last.app == s.app && last.title == s.title && start == last.end {
                 last.end = end;
+                if s.url.is_some() {
+                    last.url = s.url.clone();
+                }
                 continue;
             }
         }
@@ -64,6 +67,7 @@ pub fn sessionize_with_away(
             app: s.app.clone(),
             title: s.title.clone(),
             category: categorizer.categorize(&s.app, &s.title),
+            url: s.url.clone(),
         });
         can_merge = true;
     }
@@ -76,7 +80,7 @@ mod tests {
     use crate::Sample;
 
     fn sample(ts: i64, app: &str, title: &str) -> ActivityEvent {
-        ActivityEvent::Window(Sample { ts, app: app.into(), title: title.into(), idle_secs: 0 })
+        ActivityEvent::Window(Sample { ts, app: app.into(), title: title.into(), idle_secs: 0, url: None })
     }
 
     #[test]
@@ -155,6 +159,7 @@ mod tests {
             app: "editor".into(),
             title: "t".into(),
             idle_secs,
+            url: None,
         }));
         let (sessions, away) = sessionize_with_away(&events, &c, (1, 5));
         assert_eq!(sessions.iter().map(Session::secs).sum::<i64>(), 2);

@@ -174,6 +174,8 @@ let clipData = [];
 let clipImages = [];
 let clipSearchHits = null;
 let allHits = [];
+let bookmarksData = [];
+let downloadsData = [];
 let tab = "windows";
 let activeView = "day";
 let selectedRange = null;
@@ -206,10 +208,7 @@ function setView(view) {
   if (previousScope !== currentDeviceScope()) guarded(render);
   if (view === "system") {
     guarded(refreshLiveSystem);
-    if (!$("startupList").childElementCount) guarded(refreshStartup);
-    if (!portsData.length) guarded(refreshPorts);
     if (!junkCategories.length) renderJunkList();
-    guarded(refreshPowerStatus);
   }
 }
 
@@ -255,15 +254,16 @@ function setTab(name) {
     b.classList.toggle("active", active);
     b.setAttribute("aria-pressed", active);
   }
-  const hasFilter = name !== "bookmarks" && name !== "downloads";
-  $("historyFilter").hidden = !hasFilter;
+  const hasList = name !== "bookmarks" && name !== "downloads";
   $("windowOrder").hidden = name !== "windows";
+  $("windowCategory").hidden = name !== "windows";
+  $("clipKind").hidden = name !== "clips";
+  $("clearClips").hidden = name !== "clips";
+  $("list").hidden = !hasList;
   $("bookmarks").hidden = name !== "bookmarks";
   $("downloads").hidden = name !== "downloads";
-  if (hasFilter) {
-    $("q").placeholder = tabPlaceholder(name);
-    $("tabNote").textContent = tabNoteText(name);
-  }
+  $("q").placeholder = tabPlaceholder(name);
+  $("tabNote").textContent = tabNoteText(name);
   searchAll();
   renderHistory();
 }
@@ -369,6 +369,8 @@ async function render() {
   timelineData = s.timeline;
   historyBlocks = s.history_blocks;
   clipData = s.clips;
+  bookmarksData = s.bookmarks;
+  downloadsData = s.downloads;
   clipImages = scope === "local" ? await invoke("clip_images_for_day", { date: iso(current) }) : [];
   renderDeviceOverview(scope, devices);
   if (scope !== "all") renderDayTrack(s, dayChanged);
@@ -391,13 +393,6 @@ async function render() {
 
   list($("focus"), s.focus_blocks.map((b) => `${appName(b.app)}: ${clock(b.start)}–${clock(b.end)} (${duration(b.end - b.start)})`),
     t("focus.empty"));
-  const bookmarks = $("bookmarks");
-  const bookmarkRows = s.bookmarks.map((b) => {
-    const row = el("div", "item", bookmarkLabel(b));
-    row.tabIndex = -1;
-    return row;
-  });
-  bookmarks.replaceChildren(...(bookmarkRows.length ? bookmarkRows : [note(t("bookmarks.empty"))]));
 
   renderLoad(s.load);
   renderNet(s.net);
@@ -410,7 +405,6 @@ async function render() {
     mem_time: clock(p.max_mem_ts),
   })), t("common.nodata"));
   renderHealth(s.health);
-  list($("downloads"), s.downloads.map((d) => `${clock(d.ts)} · ${d.name} (${bytes(d.size)})`), t("downloads.empty"));
 }
 
 async function refreshStatus() {
@@ -580,6 +574,7 @@ $("q").oninput = () => {
   searchAll();
 };
 $("windowOrder").onchange = renderHistory;
+$("windowCategory").onchange = renderHistory;
 $("clipKind").onchange = renderHistory;
 $("clearClips").onclick = async () => {
   if (!window.confirm(t("clip.clear_confirm"))) return;
@@ -627,6 +622,18 @@ function fillLanguageControls() {
   }));
   if (selected) goalCat.value = selected;
 
+  const winCat = $("windowCategory");
+  const selectedWinCat = winCat.value || "all";
+  winCat.replaceChildren(
+    (() => { const o = el("option", "", t("hist.cat_all")); o.value = "all"; return o; })(),
+    ...CATEGORIES.map((c) => {
+      const o = el("option", "", categoryName(c));
+      o.value = c;
+      return o;
+    }),
+  );
+  winCat.value = selectedWinCat;
+
   const lang = $("lang");
   lang.replaceChildren(...I18N.languages.map((l) => {
     const o = el("option", "", l.name);
@@ -656,9 +663,6 @@ const TOGGLEABLE_SECTIONS = [
   ["comparison", "compare.title"],
   ["live_procs", "system.live_procs"],
   ["junk", "system.junk_title"],
-  ["startup", "system.startup_title"],
-  ["ports", "system.ports_title"],
-  ["power", "system.power_title"],
 ];
 
 function applyHiddenSections(hiddenSet) {
@@ -713,25 +717,6 @@ async function start() {
   $("procRefresh").onclick = () => guarded(refreshLiveSystem);
   $("scanJunk").onclick = () => guarded(runJunkScan);
   $("cleanJunk").onclick = () => guarded(runJunkClean);
-  $("refreshStartup").onclick = () => guarded(refreshStartup);
-  $("refreshPorts").onclick = () => guarded(refreshPorts);
-  $("portSearch").oninput = renderPortsList;
-  $("keepAwake").onchange = async () => {
-    await invoke("set_keep_awake", { enabled: $("keepAwake").checked });
-    await guarded(refreshPowerStatus);
-  };
-  $("powerApply").onclick = async () => {
-    await invoke("set_power_rule", {
-      condition: $("powerCondition").value,
-      action: $("powerAction").value,
-      delayMins: Number($("powerDelay").value),
-    });
-    await guarded(refreshPowerStatus);
-  };
-  $("powerCancel").onclick = async () => {
-    await invoke("cancel_power_rule");
-    await guarded(refreshPowerStatus);
-  };
   guarded(async () => {
     const open = await invoke("widget_open");
     if (!open && localStorage.getItem("widgetEnabled") === "1") {
@@ -755,7 +740,6 @@ async function start() {
   setInterval(() => {
     if (activeView === "system" && !document.hidden) {
       guarded(refreshLiveSystem);
-      guarded(refreshPowerStatus);
     }
   }, 3000);
   void initAppUpdates();

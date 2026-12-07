@@ -136,13 +136,15 @@ pub struct SiteTime {
 }
 
 fn site_times(sessions: &[Session]) -> Vec<SiteTime> {
-    let mut by_site: HashMap<&str, i64> = HashMap::new();
+    let mut by_site: HashMap<String, i64> = HashMap::new();
     for s in sessions {
-        if let Some(site) = sites::site_of(&s.app, &s.title) {
+        if let Some(site) = s.url.as_deref().and_then(sites::site_of_url) {
             *by_site.entry(site).or_default() += s.secs();
+        } else if let Some(site) = sites::site_of(&s.app, &s.title) {
+            *by_site.entry(site.to_string()).or_default() += s.secs();
         }
     }
-    let mut out: Vec<SiteTime> = by_site.into_iter().map(|(site, secs)| SiteTime { site: site.to_string(), secs }).collect();
+    let mut out: Vec<SiteTime> = by_site.into_iter().map(|(site, secs)| SiteTime { site, secs }).collect();
     out.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.site.cmp(&b.site)));
     out.truncate(8);
     out
@@ -193,7 +195,7 @@ mod tests {
     use super::*;
 
     fn session(start: i64, end: i64, app: &str, title: &str) -> Session {
-        Session { start, end, app: app.into(), title: title.into(), category: Category::Work }
+        Session { start, end, app: app.into(), title: title.into(), category: Category::Work, url: None }
     }
 
     #[test]

@@ -137,7 +137,7 @@ mod tests {
     fn category_overrides_prefer_visit_then_title_then_app() {
         use crate::model::OverrideScope;
         let make_session = |start, title: &str| Session {
-            start, end: start + 3, app: "chrome".into(), title: title.into(), category: Category::Other,
+            start, end: start + 3, app: "chrome".into(), title: title.into(), category: Category::Other, url: None,
         };
         let mut sessions = [make_session(10, "YouTube"), make_session(20, "YouTube"), make_session(30, "Docs")];
         let rules = [

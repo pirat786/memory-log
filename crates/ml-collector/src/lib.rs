@@ -86,6 +86,10 @@ pub fn clipboard_seq() -> u32 {
 pub trait Collector: Send {
     /// Один опрос источника. `None`, если сейчас снять нечего.
     fn sample(&mut self) -> Option<Sample>;
+
+    fn sample_with_url(&mut self, _collect_url: bool) -> Option<Sample> {
+        self.sample()
+    }
 }
 
 #[cfg(windows)]
@@ -124,11 +128,3 @@ pub fn disable_power_throttling() {
 
 #[cfg(not(windows))]
 pub fn disable_power_throttling() {}
-
-#[cfg(windows)]
-pub fn set_keep_awake(enabled: bool) {
-    windows_power::set_keep_awake(enabled);
-}
-
-#[cfg(not(windows))]
-pub fn set_keep_awake(_enabled: bool) {}

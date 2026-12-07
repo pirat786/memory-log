@@ -150,9 +150,11 @@
                 <option value="grouped" data-i18n="hist.view.grouped"></option>
                 <option value="time" data-i18n="hist.view.time"></option>
               </select>
+              <select id="windowCategory" data-i18n-label="category.label" hidden></select>
               <select id="clipKind" hidden>
                 <option value="all" data-i18n="clip.kind.all"></option>
                 <option value="text" data-i18n="clip.kind.text"></option>
+                <option value="links" data-i18n="clip.kind.links"></option>
                 <option value="images" data-i18n="clip.kind.images"></option>
               </select>
             </div>
@@ -161,9 +163,9 @@
               <button id="clearClips" class="small" data-i18n="hist.clear" hidden></button>
             </div>
             <div id="list" class="timeline"></div>
+            <div id="bookmarks" class="timeline" hidden></div>
+            <div id="downloads" class="timeline" hidden></div>
           </div>
-          <div id="bookmarks" class="timeline" hidden></div>
-          <div id="downloads" class="timeline" hidden></div>
         </section>
       </div>
 
@@ -227,55 +229,6 @@
             <div id="junkMsg" class="muted small-text"></div>
             <div id="junkList"></div>
           </section>
-          <section data-section="startup" aria-labelledby="startupTitle">
-            <div class="card-heading">
-              <h2 id="startupTitle" data-i18n="system.startup_title"></h2>
-              <button id="refreshStartup" class="small" type="button" data-i18n="system.refresh"></button>
-            </div>
-            <div id="startupMsg" class="muted small-text"></div>
-            <div id="startupList" class="live-procs"></div>
-          </section>
-          <section data-section="ports" aria-labelledby="portsTitle">
-            <div class="card-heading">
-              <h2 id="portsTitle" data-i18n="system.ports_title"></h2>
-              <div class="live-proc-controls">
-                <input id="portSearch" type="search" autocomplete="off" data-i18n-label="system.port_search">
-                <button id="refreshPorts" class="small" type="button" data-i18n="system.refresh"></button>
-              </div>
-            </div>
-            <div id="portsList" class="live-procs"></div>
-          </section>
-          <section class="wide" data-section="power" aria-labelledby="powerTitle">
-            <div class="card-heading">
-              <h2 id="powerTitle" data-i18n="system.power_title"></h2>
-              <label class="section-toggle">
-                <input id="keepAwake" type="checkbox">
-                <span data-i18n="system.keep_awake"></span>
-              </label>
-            </div>
-            <p class="muted small-text" data-i18n="system.power_note"></p>
-            <div class="power-controls">
-              <select id="powerCondition" data-i18n-label="system.power_cond">
-                <option value="net_idle" data-i18n="system.cond_net"></option>
-                <option value="cpu_idle" data-i18n="system.cond_cpu"></option>
-                <option value="timer" data-i18n="system.cond_timer"></option>
-              </select>
-              <select id="powerDelay" data-i18n-label="system.power_delay">
-                <option value="2" data-i18n="system.delay_2"></option>
-                <option value="5" data-i18n="system.delay_5"></option>
-                <option value="15" data-i18n="system.delay_15"></option>
-                <option value="30" data-i18n="system.delay_30"></option>
-                <option value="60" data-i18n="system.delay_60"></option>
-              </select>
-              <select id="powerAction" data-i18n-label="system.power_act">
-                <option value="sleep" data-i18n="system.act_sleep"></option>
-                <option value="shutdown" data-i18n="system.act_shutdown"></option>
-              </select>
-              <button id="powerApply" class="small" type="button" data-i18n="system.power_start"></button>
-              <button id="powerCancel" class="small danger" type="button" data-i18n="system.power_cancel" hidden></button>
-            </div>
-            <div id="powerStatus" class="muted small-text"></div>
-          </section>
         </div>
       </div>
 
@@ -334,6 +287,10 @@
               <label class="setting-row">
                 <span data-i18n="record.clipboard"></span>
                 <input id="recordClipboard" type="checkbox">
+              </label>
+              <label class="setting-row">
+                <span data-i18n="record.urls"></span>
+                <input id="recordUrls" type="checkbox">
               </label>
               <div class="setting-row">
                 <label for="retentionDays" data-i18n="record.retention"></label>

@@ -100,7 +100,7 @@ fn main() {
                         return;
                     }
                     if shortcut.key == Code::Space {
-                        window::trigger_widget(app);
+                        window::toggle_widget(app);
                         return;
                     }
                     let Some(state) = app.try_state::<Arc<AppState>>() else { return };
@@ -180,6 +180,9 @@ fn main() {
             updater::install_update,
             commands::search,
             commands::add_bookmark,
+            commands::delete_bookmark,
+            commands::update_bookmark,
+            commands::open_url,
             commands::set_goal,
             commands::forget_minutes,
             commands::set_paused,
@@ -203,14 +206,7 @@ fn main() {
             commands::kill_process,
             commands::scan_junk,
             commands::clean_junk,
-            commands::startup_items,
-            commands::set_startup_item,
-            commands::listening_ports,
             commands::reveal_path,
-            commands::power_status,
-            commands::set_keep_awake,
-            commands::set_power_rule,
-            commands::cancel_power_rule,
             commands::toggle_widget,
             commands::widget_open,
             commands::widget_resize,
@@ -220,6 +216,7 @@ fn main() {
             commands::pet_open,
             commands::pet_bounds,
             commands::pet_move,
+            commands::pet_context,
             commands::quick_drop,
             commands::quick_drop_cancel,
             commands::get_layout_fix,

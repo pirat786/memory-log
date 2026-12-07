@@ -72,6 +72,7 @@ let recordingSettings;
 async function loadRecordingSettings() {
   recordingSettings = await invoke("recording_settings");
   $("recordClipboard").checked = recordingSettings.clipboard_enabled;
+  $("recordUrls").checked = recordingSettings.record_urls ?? true;
   $("retentionDays").value = recordingSettings.retention_days;
   $("excludedApps").value = recordingSettings.excluded_apps;
   $("recordingFields").disabled = false;
@@ -88,6 +89,7 @@ async function saveRecording(form) {
     clipboard_enabled: $("recordClipboard").checked,
     retention_days: $("retentionDays").valueAsNumber,
     excluded_apps: $("excludedApps").value,
+    record_urls: $("recordUrls").checked,
   };
   const previous = recordingSettings.retention_days;
   if (settings.retention_days && (!previous || settings.retention_days < previous) &&

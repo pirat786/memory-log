@@ -9,7 +9,6 @@ let pickingFiles = false;
 let hoverTimer = null;
 let leaveTimer = null;
 let pollTimer = null;
-let isAwake = false;
 let isPaused = false;
 let dragActive = false;
 let dropBusy = false;
@@ -50,13 +49,8 @@ function updateStatusIndicators() {
     if (!el) continue;
     el.classList.toggle("busy", dropBusy);
     el.classList.toggle("paused", !dropBusy && isPaused);
-    el.classList.toggle("awake", !dropBusy && !isPaused && isAwake);
   }
-  const statusKey = isPaused
-    ? "widget.status_paused"
-    : isAwake
-      ? "widget.status_awake"
-      : "widget.status_ok";
+  const statusKey = isPaused ? "widget.status_paused" : "widget.status_ok";
   $("openMain").title = `${t("widget.open_main")} · ${t(statusKey)}`;
 }
 
@@ -118,7 +112,6 @@ $("pinToggle").onclick = () => {
   updatePinButton();
 };
 
-listen("widget-toggle", () => setExpanded(!expanded));
 listen("widget-expand", () => setExpanded(true));
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") setExpanded(false);
@@ -126,8 +119,7 @@ window.addEventListener("keydown", (e) => {
 
 async function refreshState() {
   try {
-    const [power, status] = await Promise.all([invoke("power_status"), invoke("status")]);
-    isAwake = Boolean(power.keep_awake);
+    const status = await invoke("status");
     isPaused = Boolean(status.paused);
     updateStatusIndicators();
   } catch {}

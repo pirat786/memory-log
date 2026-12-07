@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 /// Секунды Unix (UTC).
 pub type Timestamp = i64;
 
+fn default_true() -> bool {
+    true
+}
+
 /// Один «снимок» активности: что было на экране в момент `ts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
@@ -11,6 +15,8 @@ pub struct Sample {
     pub title: String,
     /// Сколько секунд назад пользователь в последний раз трогал мышь или клавиатуру.
     pub idle_secs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +51,8 @@ pub struct Bookmark {
     pub app: String,
     pub title: String,
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -127,6 +135,8 @@ pub struct Download {
     pub name: String,
     pub size: u64,
     pub ts: Timestamp,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +146,8 @@ pub struct SearchHit {
     pub first_ts: Timestamp,
     pub last_ts: Timestamp,
     pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +155,8 @@ pub struct RecordingSettings {
     pub clipboard_enabled: bool,
     pub retention_days: u32,
     pub excluded_apps: String,
+    #[serde(default = "default_true")]
+    pub record_urls: bool,
 }
 
 impl RecordingSettings {
@@ -188,6 +202,8 @@ pub struct Session {
     pub app: String,
     pub title: String,
     pub category: Category,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Session {

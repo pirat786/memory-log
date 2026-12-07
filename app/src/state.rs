@@ -18,7 +18,6 @@ use serde::Serialize;
 use crate::i18n;
 use crate::log;
 use crate::cloud::{self, SyncControl};
-use crate::sys_tools::PowerGuard;
 
 #[derive(Serialize)]
 pub struct ClipboardSearchResult {
@@ -30,6 +29,14 @@ pub struct ClipboardSearchResult {
 pub struct DeviceDay {
     device: Device,
     summary: DaySummary,
+}
+
+#[derive(Serialize)]
+pub struct PetContext {
+    pub paused: bool,
+    pub inactive: bool,
+    pub current_app: String,
+    pub current_category: String,
 }
 
 #[derive(Serialize)]
@@ -67,7 +74,6 @@ pub struct AppState {
     /// Пункты меню трея: при смене языка их подписи обновляются.
     pub tray_items: Mutex<Vec<(&'static str, tauri::menu::MenuItem<tauri::Wry>)>>,
     pub live_system: Mutex<Option<LiveSystemProbe>>,
-    pub power_guard: Mutex<PowerGuard>,
     recording_settings_cache: Mutex<RecordingSettings>,
 }
 
@@ -188,7 +194,6 @@ impl AppState {
             language: Mutex::new(initial_language(db_path)),
             tray_items: Mutex::new(Vec::new()),
             live_system: Mutex::new(None),
-            power_guard: Mutex::new(PowerGuard::default()),
             recording_settings_cache: Mutex::new(initial_recording),
         })
     }
@@ -297,7 +302,8 @@ impl AppState {
                     return None;
                 }
                 let ts = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-                (ts >= from && ts < to).then_some(Download { name, size: meta.len(), ts })
+                let path = e.path().to_string_lossy().to_string();
+                (ts >= from && ts < to).then_some(Download { name, size: meta.len(), ts, path })
             })
             .collect();
         out.sort_by(|a, b| b.ts.cmp(&a.ts));
@@ -360,6 +366,7 @@ impl AppState {
                 clipboard_enabled: true,
                 retention_days: 0,
                 excluded_apps: String::new(),
+                record_urls: true,
             })
     }
 
@@ -528,9 +535,44 @@ impl AppState {
     pub fn add_bookmark(&self, note: &str) -> Result<(), String> {
         let st = self.storage.lock().map_err(|e| e.to_string())?;
         let last = st.last_sample().map_err(|e| e.to_string())?;
-        let (app, title) = last.map(|s| (s.app, s.title)).unwrap_or_default();
-        st.add_bookmark(&Bookmark { ts: Utc::now().timestamp(), app, title, note: note.to_string() })
+        let (app, title, url) = last.map(|s| (s.app, s.title, s.url)).unwrap_or_default();
+        st.add_bookmark(&Bookmark { ts: Utc::now().timestamp(), app, title, note: note.to_string(), url })
             .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_bookmark(&self, ts: i64, note: &str) -> Result<(), String> {
+        self.storage
+            .lock()
+            .map_err(|e| e.to_string())?
+            .delete_bookmark(ts, note)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn update_bookmark(&self, ts: i64, old_note: &str, new_note: &str) -> Result<(), String> {
+        self.storage
+            .lock()
+            .map_err(|e| e.to_string())?
+            .update_bookmark(ts, old_note, new_note)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn pet_context(&self) -> Result<PetContext, String> {
+        let paused = self.is_paused();
+        let inactive = self.inactive.load(Ordering::Relaxed);
+        let last = self
+            .storage
+            .lock()
+            .map_err(|e| e.to_string())?
+            .last_sample()
+            .map_err(|e| e.to_string())?;
+        let (current_app, current_category) = match last {
+            Some(s) => {
+                let cat = self.categorizer.categorize(&s.app, &s.title).as_str().to_string();
+                (s.app, cat)
+            }
+            None => (String::new(), "other".to_string()),
+        };
+        Ok(PetContext { paused, inactive, current_app, current_category })
     }
 
     pub fn delete_clip(&self, text: &str) -> Result<(), String> {

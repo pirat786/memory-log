@@ -93,13 +93,50 @@ $("trackSegments").onkeydown = (event) => {
   next.focus();
 };
 
+const expandedClips = new Set();
+
+function extractUrl(text) {
+  if (!text) return null;
+  const m = String(text).match(/https?:\/\/[^\s<>"'`]+/i);
+  if (!m) return null;
+  return m[0].replace(/[.,);:!?]+$/, "");
+}
+
+function linkButton(url) {
+  const btn = el("button", "small link-btn", t("hist.open_link"));
+  btn.type = "button";
+  btn.title = url;
+  btn.onclick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    invoke("open_url", { url }).catch(() => {});
+  };
+  return btn;
+}
+
 function shortDuration(secs) {
   return secs < 60 ? `${secs} ${t("unit.sec")}` : duration(secs);
 }
 
-function historyRow(time, text, tail, button, tag = "div") {
+function historyRow(time, text, tail, button, tag = "div", expandKey = null) {
   const row = el(tag, "item hist");
-  const body = el("span", "tl-name", text.length > 300 ? text.slice(0, 300) + "…" : text);
+  const body = el("span", "tl-name");
+  const long = expandKey !== null && text.length > 300;
+  const isExpanded = long && expandedClips.has(expandKey);
+  body.append(document.createTextNode(long && !isExpanded ? text.slice(0, 300) + "…" : text));
+  if (long) {
+    const toggle = el("button", "clip-expand-btn", t(isExpanded ? "clip.show_less" : "clip.show_more"));
+    toggle.type = "button";
+    toggle.onclick = (e) => {
+      e.stopPropagation();
+      if (expandedClips.has(expandKey)) expandedClips.delete(expandKey);
+      else expandedClips.add(expandKey);
+      renderHistory();
+    };
+    body.append(" ", toggle);
+  } else if (expandKey === null && text.length > 300) {
+    body.textContent = text.slice(0, 300) + "…";
+  }
   body.title = text;
   row.append(el("span", "tl-time", time), body);
   row.append(button ?? el("span", "muted", tail ?? ""));
@@ -110,6 +147,7 @@ function windowRow(s) {
   const app = appName(s.app);
   const actions = el("span", "visit-actions");
   actions.append(el("span", "muted", shortDuration(s.end - s.start)));
+  if (s.url) actions.append(linkButton(s.url));
   const button = categoryButton(s);
   if (button) actions.append(button);
   const title = [s.device_label, s.title ? `${app} — ${s.title}` : app].filter(Boolean).join(" · ");
@@ -148,6 +186,8 @@ function groupedWindowRow(group, open) {
 
   const app = appName(latest.app);
   const totals = el("span", "visit-totals");
+  const firstUrl = group.sessions.find((s) => s.url)?.url;
+  if (firstUrl) totals.append(linkButton(firstUrl));
   const badge = el("span", "visit-count", `×${count}`);
   badge.title = t("hist.visits", { n: count });
   totals.append(badge, el("span", "muted", visitDuration(group.seconds)));
@@ -210,13 +250,24 @@ function blockRow(b, open) {
   if (b.device_label) text = `${b.device_label} · ${text}`;
   if (b.title_count > 1) text += ` ${t("hist.more_titles", { n: b.title_count - 1 })}`;
   const expandable = b.title_count > 1;
-  const row = historyRow(`${clock(b.start)}–${clock(b.end)}`, text, shortDuration(b.active_secs), null, expandable ? "summary" : "div");
+  const singleUrl = !expandable ? b.titles[0]?.url : null;
+  let singleActions = null;
+  if (singleUrl) {
+    singleActions = el("span", "visit-actions");
+    singleActions.append(el("span", "muted", shortDuration(b.active_secs)), linkButton(singleUrl));
+  }
+  const row = historyRow(`${clock(b.start)}–${clock(b.end)}`, text, shortDuration(b.active_secs), singleActions, expandable ? "summary" : "div");
   row.dataset.category = b.category;
   row.title = categoryName(b.category);
   if (!expandable) return row;
 
   const titles = el("div", "block-titles");
-  for (const x of b.titles) titles.append(el("div", "detail", `${x.title || appName(b.app)} · ${shortDuration(x.secs)}`));
+  for (const x of b.titles) {
+    const detail = el("div", "detail detail-row");
+    detail.append(el("span", "", `${x.title || appName(b.app)} · ${shortDuration(x.secs)}`));
+    if (x.url) detail.append(linkButton(x.url));
+    titles.append(detail);
+  }
   if (b.title_count > b.titles.length) titles.append(note(t("hist.more_hidden", { n: b.title_count - b.titles.length })));
   const block = el("details", "history-block");
   block.dataset.historyKey = b.start;
@@ -262,10 +313,65 @@ function clipHint() {
   return clipRows.length ? t("clip.hint", { n: clipSel + 1, total: clipRows.length }) : tabNoteText("clips");
 }
 
-// Одна лента на три режима: окна дня, буфер обмена и поиск по всем дням.
+// Одна лента на пять вкладок: окна дня, буфер обмена, закладки, загрузки и поиск по всем дням.
 function renderHistory() {
-  if (tab === "bookmarks" || tab === "downloads") return;
   const q = $("q").value.trim().toLowerCase();
+  if (tab === "bookmarks") {
+    const target = $("bookmarks");
+    const filtered = bookmarksData.filter((b) =>
+      matches(q, appName(b.app), b.title, b.note, b.url || ""));
+    if (!filtered.length) {
+      return target.replaceChildren(note(q ? t("hist.empty.day_q") : t("bookmarks.empty")));
+    }
+    target.replaceChildren(...filtered.map((b) => {
+      const row = el("div", "item item-row");
+      row.tabIndex = -1;
+      const label = el("span", "tl-name", bookmarkLabel(b));
+      const btns = el("span", "btns");
+      if (b.url) btns.append(linkButton(b.url));
+      if (!b.device || b.device === "local") {
+        const editBtn = el("button", "small", t("bookmark.edit"));
+        editBtn.type = "button";
+        editBtn.onclick = async () => {
+          $("noteText").value = b.note || "";
+          if ((await ask($("noteDlg"))) !== "ok") return;
+          await invoke("update_bookmark", { ts: b.ts, oldNote: b.note, newNote: $("noteText").value });
+          render();
+        };
+        const delBtn = el("button", "small danger", t("bookmark.delete"));
+        delBtn.type = "button";
+        delBtn.onclick = async () => {
+          await invoke("delete_bookmark", { ts: b.ts, note: b.note });
+          render();
+        };
+        btns.append(editBtn, delBtn);
+      }
+      row.append(label, btns);
+      return row;
+    }));
+    return;
+  }
+  if (tab === "downloads") {
+    const target = $("downloads");
+    const filtered = downloadsData.filter((d) => matches(q, d.name));
+    if (!filtered.length) {
+      return target.replaceChildren(note(q ? t("hist.empty.day_q") : t("downloads.empty")));
+    }
+    target.replaceChildren(...filtered.map((d) => {
+      const row = el("div", "item item-row");
+      const label = el("span", "tl-name", `${clock(d.ts)} · ${d.name} (${bytes(d.size)})`);
+      const btns = el("span", "btns");
+      if (d.path) {
+        const revealBtn = el("button", "small", t("widget.files.reveal"));
+        revealBtn.type = "button";
+        revealBtn.onclick = () => invoke("reveal_path", { path: d.path }).catch(() => {});
+        btns.append(revealBtn);
+      }
+      row.append(label, btns);
+      return row;
+    }));
+    return;
+  }
   const target = $("list");
   const openBlocks = new Set([...target.querySelectorAll("details[open]")].map((block) => block.dataset.historyKey));
   const focusedBlock = target.contains(document.activeElement)
@@ -287,11 +393,14 @@ function renderHistory() {
   let totalRows;
   if (tab === "windows") {
     const grouped = $("windowOrder").value === "grouped";
-    if (!grouped && !range && !q && historyBlocks.length) {
+    const cat = $("windowCategory")?.value || "all";
+    if (!grouped && !range && !q && cat === "all" && historyBlocks.length) {
       rows = timelineWithMarks(openBlocks);
     } else {
       const sessions = timelineData.filter((s) =>
-        (!range || (s.start < range.end && s.end > range.start)) && matches(q, appName(s.app), s.title));
+        (!range || (s.start < range.end && s.end > range.start))
+        && (cat === "all" || s.category === cat)
+        && matches(q, appName(s.app), s.title, s.url || ""));
       if (grouped) {
         const groups = groupWindowVisits(sessions);
         totalRows = groups.length;
@@ -301,7 +410,7 @@ function renderHistory() {
         rows = sessions.slice(0, HISTORY_LIMIT).map(windowRow);
       }
     }
-    empty = q ? t("hist.empty.day_q") : t("hist.empty.windows");
+    empty = (q || cat !== "all") ? t("hist.empty.day_q") : t("hist.empty.windows");
   } else if (tab === "clips") {
     const kind = $("clipKind")?.value || "all";
     const globalMode = Boolean(q && clipSearchHits);
@@ -319,7 +428,7 @@ function renderHistory() {
       dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
       dlg.addEventListener("close", () => { dlgImg.src = ""; });
     }
-    const visibleImages = kind === "text"
+    const visibleImages = (kind === "text" || kind === "links")
       ? []
       : activeImages.filter((img) => globalMode || matches(q, appName(img.app), `${img.width}x${img.height}`));
     const imageGrid = visibleImages.length ? el("div", "clip-images-grid") : null;
@@ -378,10 +487,14 @@ function renderHistory() {
           ...pinned.map((c) => ({ ...c, pinned: true })),
           ...activeClips.filter((c) => !pinnedSet.has(c.text)).map((c) => ({ ...c, pinned: false })),
         ]);
-    clipRows = combined.filter((c) => globalMode || matches(q, appName(c.app), c.text));
+    clipRows = combined.filter((c) =>
+      (kind !== "links" || Boolean(extractUrl(c.text)))
+      && (globalMode || matches(q, appName(c.app), c.text)));
     clipSel = Math.min(clipSel, Math.max(clipRows.length - 1, 0));
     rows = clipRows.map((c, i) => {
       const buttons = el("span", "btns");
+      const clipUrl = extractUrl(c.text);
+      if (clipUrl) buttons.append(linkButton(clipUrl));
       const pinBtn = el("button", "small", t(c.pinned ? "clip.unpin" : "clip.pin"));
       pinBtn.type = "button";
       pinBtn.onclick = (e) => {
@@ -395,7 +508,7 @@ function renderHistory() {
       buttons.append(copyButton(c.text), pinBtn);
       if (!c.pinned) buttons.append(deleteButton(c.text));
       const meta = c.pinned ? `📌 ${t("clip.pinned")}` : `${fmtStamp(c.ts)} · ${appName(c.app)}`;
-      const row = historyRow(meta, c.text, "", buttons);
+      const row = historyRow(meta, c.text, "", buttons, "div", c.text);
       if (c.pinned) row.classList.add("clip-pinned");
       row.classList.toggle("selected", i === clipSel);
       row.onclick = () => { clipSel = i; renderHistory(); };
@@ -408,11 +521,19 @@ function renderHistory() {
   } else {
     const day = (ts) => new Date(ts * 1000).toLocaleDateString(I18N.locale, { day: "numeric", month: "short" });
     rows = allHits.map((h) => {
+      const actions = el("span", "visit-actions");
+      if (h.count > 1) {
+        const countBadge = el("span", "visit-count", `×${h.count}`);
+        countBadge.title = t("hist.visits", { n: h.count });
+        actions.append(countBadge);
+      }
+      if (h.url) actions.append(linkButton(h.url));
       const button = el("button", "small", t("search.open_day"));
       button.type = "button";
       button.onclick = () => guarded(() => openSearchDay(h));
+      actions.append(button);
       const title = [h.device && deviceName(h.device), h.title ? `${appName(h.app)} — ${h.title}` : appName(h.app)].filter(Boolean).join(" · ");
-      return historyRow(`${day(h.last_ts)} ${clock(h.last_ts)}`, title, "", button);
+      return historyRow(`${day(h.last_ts)} ${clock(h.last_ts)}`, title, "", actions);
     });
     empty = q ? t("hist.empty.all_q") : t("hist.empty.all");
   }

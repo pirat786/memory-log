@@ -8,7 +8,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::state::{AppState, Status};
 use crate::cloud::{self, SyncStatus};
-use crate::sys_tools::{CleanResult, JunkCategory, ListeningPort, PowerStatus, StartupItem};
+use crate::sys_tools::{CleanResult, JunkCategory};
 
 type Shared<'a> = State<'a, Arc<AppState>>;
 
@@ -127,6 +127,26 @@ pub async fn search(state: Shared<'_>, query: String) -> Result<Vec<SearchHit>, 
 #[tauri::command]
 pub fn add_bookmark(state: Shared, note: String) -> Result<(), String> {
     state.add_bookmark(&note)
+}
+
+#[tauri::command]
+pub fn delete_bookmark(state: Shared, ts: i64, note: String) -> Result<(), String> {
+    state.delete_bookmark(ts, &note)
+}
+
+#[tauri::command]
+pub fn update_bookmark(state: Shared, ts: i64, old_note: String, new_note: String) -> Result<(), String> {
+    state.update_bookmark(ts, &old_note, &new_note)
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    crate::sys_tools::open_url(&url)
+}
+
+#[tauri::command]
+pub fn pet_context(state: Shared) -> Result<crate::state::PetContext, String> {
+    state.pet_context()
 }
 
 #[tauri::command]
@@ -287,62 +307,8 @@ pub async fn clean_junk(ids: Vec<String>, min_age_hours: u64) -> Result<CleanRes
 }
 
 #[tauri::command]
-pub async fn startup_items() -> Result<Vec<StartupItem>, String> {
-    tauri::async_runtime::spawn_blocking(crate::sys_tools::startup_items)
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub fn set_startup_item(id: String, enabled: bool) -> Result<(), String> {
-    crate::sys_tools::set_startup_item(&id, enabled)
-}
-
-#[tauri::command]
-pub async fn listening_ports(state: Shared<'_>) -> Result<Vec<ListeningPort>, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = state.live_system.lock().map_err(|e| e.to_string())?;
-        let probe = guard.get_or_insert_with(ml_collector::LiveSystemProbe::new);
-        let names = probe.process_names();
-        crate::sys_tools::listening_ports(&names)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 pub fn reveal_path(path: String) -> Result<(), String> {
     crate::sys_tools::reveal_in_explorer(&path)
-}
-
-#[tauri::command]
-pub fn power_status(state: Shared) -> Result<PowerStatus, String> {
-    let guard = state.power_guard.lock().map_err(|e| e.to_string())?;
-    Ok(guard.status(chrono::Utc::now().timestamp()))
-}
-
-#[tauri::command]
-pub fn set_keep_awake(state: Shared, enabled: bool) -> Result<bool, String> {
-    let mut guard = state.power_guard.lock().map_err(|e| e.to_string())?;
-    ml_collector::set_keep_awake(enabled);
-    guard.keep_awake = enabled;
-    Ok(enabled)
-}
-
-#[tauri::command]
-pub fn set_power_rule(state: Shared, condition: String, action: String, delay_mins: u64) -> Result<PowerStatus, String> {
-    let mut guard = state.power_guard.lock().map_err(|e| e.to_string())?;
-    let now = chrono::Utc::now().timestamp();
-    guard.set_rule(condition, action, delay_mins, now)?;
-    Ok(guard.status(now))
-}
-
-#[tauri::command]
-pub fn cancel_power_rule(state: Shared) -> Result<PowerStatus, String> {
-    let mut guard = state.power_guard.lock().map_err(|e| e.to_string())?;
-    guard.cancel_rule();
-    Ok(guard.status(chrono::Utc::now().timestamp()))
 }
 
 #[tauri::command]

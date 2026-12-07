@@ -5,7 +5,7 @@ use ml_core::privacy::HIDDEN_APP;
 use rusqlite::{params, Transaction};
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, Storage, BREAK_EVENT, IDLE_EVENT};
+use crate::{opt_url, Result, Storage, BREAK_EVENT, IDLE_EVENT};
 
 pub const DAY_SECONDS: i64 = 86_400;
 pub const META_DAY: i64 = -1;
@@ -158,18 +158,34 @@ impl Storage {
         let tx = self.conn.unchecked_transaction()?;
         remove_shard(&tx, &shard.device, shard.day)?;
         {
-            let mut samples = tx.prepare("INSERT INTO sync_peer_samples VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+            let mut samples = tx.prepare("INSERT INTO sync_peer_samples VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
             for (position, event) in shard.events.iter().enumerate() {
-                let (ts, app, title, idle, kind) = match event {
-                    ActivityEvent::Window(s) => (s.ts, s.app.as_str(), s.title.as_str(), s.idle_secs, 0),
-                    ActivityEvent::Break(ts) => (*ts, "", "", 0, BREAK_EVENT),
-                    ActivityEvent::Idle(ts) => (*ts, "", "", 0, IDLE_EVENT),
+                let (ts, app, title, idle, kind, url) = match event {
+                    ActivityEvent::Window(s) => (
+                        s.ts,
+                        s.app.as_str(),
+                        s.title.as_str(),
+                        s.idle_secs,
+                        0,
+                        s.url.as_deref().unwrap_or(""),
+                    ),
+                    ActivityEvent::Break(ts) => (*ts, "", "", 0, BREAK_EVENT, ""),
+                    ActivityEvent::Idle(ts) => (*ts, "", "", 0, IDLE_EVENT, ""),
                 };
-                samples.execute(params![shard.device, shard.day, position, ts, app, title, idle, kind])?;
+                samples.execute(params![shard.device, shard.day, position, ts, app, title, idle, kind, url])?;
             }
-            let mut bookmarks = tx.prepare("INSERT INTO sync_peer_bookmarks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+            let mut bookmarks = tx.prepare("INSERT INTO sync_peer_bookmarks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
             for (position, bookmark) in shard.bookmarks.iter().enumerate() {
-                bookmarks.execute(params![shard.device, shard.day, position, bookmark.ts, bookmark.app, bookmark.title, bookmark.note])?;
+                bookmarks.execute(params![
+                    shard.device,
+                    shard.day,
+                    position,
+                    bookmark.ts,
+                    bookmark.app,
+                    bookmark.title,
+                    bookmark.note,
+                    bookmark.url.as_deref().unwrap_or(""),
+                ])?;
             }
         }
         tx.execute("INSERT INTO sync_peer_files VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -208,22 +224,34 @@ impl Storage {
 
     pub fn peer_activity(&self, device: &str, from: i64, to: i64) -> Result<Vec<ActivityEvent>> {
         let mut stmt = self.conn.prepare(
-            "SELECT ts, app, title, idle_secs, kind FROM sync_peer_samples WHERE device = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, day, position",
+            "SELECT ts, app, title, idle_secs, url, kind FROM sync_peer_samples WHERE device = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, day, position",
         )?;
-        let rows = stmt.query_map(params![device, from, to], |r| match r.get::<_, u8>(4)? {
+        let rows = stmt.query_map(params![device, from, to], |r| match r.get::<_, u8>(5)? {
             BREAK_EVENT => Ok(ActivityEvent::Break(r.get(0)?)),
             IDLE_EVENT => Ok(ActivityEvent::Idle(r.get(0)?)),
-            _ => Ok(ActivityEvent::Window(Sample { ts: r.get(0)?, app: r.get(1)?, title: r.get(2)?, idle_secs: r.get(3)? })),
+            _ => Ok(ActivityEvent::Window(Sample {
+                ts: r.get(0)?,
+                app: r.get(1)?,
+                title: r.get(2)?,
+                idle_secs: r.get(3)?,
+                url: opt_url(r.get(4)?),
+            })),
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn peer_bookmarks(&self, device: &str, from: i64, to: i64) -> Result<Vec<Bookmark>> {
         let mut stmt = self.conn.prepare(
-            "SELECT ts, app, title, note FROM sync_peer_bookmarks WHERE device = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, position",
+            "SELECT ts, app, title, note, url FROM sync_peer_bookmarks WHERE device = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, position",
         )?;
         let rows = stmt.query_map(params![device, from, to], |r| {
-            Ok(Bookmark { ts: r.get(0)?, app: r.get(1)?, title: r.get(2)?, note: r.get(3)? })
+            Ok(Bookmark {
+                ts: r.get(0)?,
+                app: r.get(1)?,
+                title: r.get(2)?,
+                note: r.get(3)?,
+                url: opt_url(r.get(4)?),
+            })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -254,19 +282,20 @@ impl Storage {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT device, app, title, MIN(ts), MAX(ts), COUNT(*) FROM sync_peer_samples
+            "SELECT device, app, title, MIN(ts), MAX(ts), COUNT(*), COALESCE(MAX(NULLIF(url, '')), '') FROM sync_peer_samples
              WHERE (?1 IS NULL OR device = ?1) AND kind = 0 AND idle_secs < ?2 AND app != ?3
              GROUP BY device, app, title ORDER BY MAX(ts) DESC",
         )?;
         let rows = stmt.query_map(params![device, ml_core::sessions::LEGACY_IDLE_SECS, HIDDEN_APP], |r| {
             Ok(PeerHit { device: r.get(0)?, hit: SearchHit {
-                app: r.get(1)?, title: r.get(2)?, first_ts: r.get(3)?, last_ts: r.get(4)?, count: r.get(5)?,
+                app: r.get(1)?, title: r.get(2)?, first_ts: r.get(3)?, last_ts: r.get(4)?, count: r.get(5)?, url: opt_url(r.get(6)?),
             } })
         })?;
         let mut hits = Vec::new();
         for row in rows {
             let row = row?;
-            if row.hit.app.to_lowercase().contains(&query) || row.hit.title.to_lowercase().contains(&query) {
+            let url_match = row.hit.url.as_deref().is_some_and(|u| u.to_lowercase().contains(&query));
+            if row.hit.app.to_lowercase().contains(&query) || row.hit.title.to_lowercase().contains(&query) || url_match {
                 hits.push(row);
                 if hits.len() == limit {
                     break;
@@ -283,7 +312,7 @@ mod tests {
     use ml_core::ClipEntry;
 
     fn record(ts: i64, title: &str) -> Sample {
-        Sample { ts, app: "editor".into(), title: title.into(), idle_secs: 0 }
+        Sample { ts, app: "editor".into(), title: title.into(), idle_secs: 0, url: None }
     }
 
     #[test]

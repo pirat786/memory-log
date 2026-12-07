@@ -245,7 +245,7 @@ mod tests {
     }
 
     fn session(start: i64, end: i64, app: &str) -> Session {
-        Session { start, end, app: app.into(), title: String::new(), category: Category::Work }
+        Session { start, end, app: app.into(), title: String::new(), category: Category::Work, url: None }
     }
 
     #[test]

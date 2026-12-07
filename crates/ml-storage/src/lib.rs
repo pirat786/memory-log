@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/010_preferences.sql"),
     include_str!("../migrations/011_sync.sql"),
     include_str!("../migrations/012_clipboard_images.sql"),
+    include_str!("../migrations/013_urls.sql"),
 ];
 const ADD_IDLE_SECONDS: &str = include_str!("../migrations/007_idle_secs.sql");
 const ACTIVITY_SCHEMA_VERSION: usize = 8;
@@ -99,8 +100,18 @@ fn quarantine(path: &Path) -> Result<std::path::PathBuf> {
     Ok(moved)
 }
 
+fn opt_url(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
+}
+
 fn read_sample(r: &rusqlite::Row) -> rusqlite::Result<Sample> {
-    Ok(Sample { ts: r.get(0)?, app: r.get(1)?, title: r.get(2)?, idle_secs: r.get(3)? })
+    Ok(Sample {
+        ts: r.get(0)?,
+        app: r.get(1)?,
+        title: r.get(2)?,
+        idle_secs: r.get(3)?,
+        url: opt_url(r.get(4)?),
+    })
 }
 
 impl Storage {
@@ -173,9 +184,9 @@ impl Storage {
 
     pub fn insert_sample(&self, s: &Sample) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO samples (ts, app, title, idle_secs) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO samples (ts, app, title, idle_secs, url) VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        stmt.execute(params![s.ts, s.app, s.title, s.idle_secs])?;
+        stmt.execute(params![s.ts, s.app, s.title, s.idle_secs, s.url.as_deref().unwrap_or("")])?;
         Ok(())
     }
 
@@ -196,8 +207,8 @@ impl Storage {
     pub fn activity_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ActivityEvent>> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT ts, app, title, idle_secs, is_break FROM samples WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, rowid")?;
-        let rows = stmt.query_map(params![from, to], |row| match row.get::<_, u8>(4)? {
+            .prepare_cached("SELECT ts, app, title, idle_secs, url, is_break FROM samples WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, rowid")?;
+        let rows = stmt.query_map(params![from, to], |row| match row.get::<_, u8>(5)? {
             0 => Ok(ActivityEvent::Window(read_sample(row)?)),
             IDLE_EVENT => Ok(ActivityEvent::Idle(row.get(0)?)),
             _ => Ok(ActivityEvent::Break(row.get(0)?)),
@@ -216,17 +227,22 @@ impl Storage {
 
     pub fn recording_settings(&self) -> Result<RecordingSettings> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT clipboard_enabled, retention_days, excluded_apps FROM activity_settings WHERE id = 1",
+            "SELECT clipboard_enabled, retention_days, excluded_apps, record_urls FROM activity_settings WHERE id = 1",
         )?;
         Ok(stmt.query_row([], |r| {
-            Ok(RecordingSettings { clipboard_enabled: r.get(0)?, retention_days: r.get(1)?, excluded_apps: r.get(2)? })
+            Ok(RecordingSettings {
+                clipboard_enabled: r.get(0)?,
+                retention_days: r.get(1)?,
+                excluded_apps: r.get(2)?,
+                record_urls: r.get(3)?,
+            })
         })?)
     }
 
     pub fn set_recording_settings(&self, settings: &RecordingSettings) -> Result<()> {
         self.conn.execute(
-            "UPDATE activity_settings SET clipboard_enabled = ?1, retention_days = ?2, excluded_apps = ?3 WHERE id = 1",
-            params![settings.clipboard_enabled, settings.retention_days, settings.excluded_apps],
+            "UPDATE activity_settings SET clipboard_enabled = ?1, retention_days = ?2, excluded_apps = ?3, record_urls = ?4 WHERE id = 1",
+            params![settings.clipboard_enabled, settings.retention_days, settings.excluded_apps, settings.record_urls],
         )?;
         Ok(())
     }
@@ -280,7 +296,7 @@ impl Storage {
 
     pub fn last_sample(&self) -> Result<Option<Sample>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT ts, app, title, idle_secs FROM samples WHERE is_break = 0 ORDER BY ts DESC, rowid DESC LIMIT 1",
+            "SELECT ts, app, title, idle_secs, url FROM samples WHERE is_break = 0 ORDER BY ts DESC, rowid DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map([], read_sample)?;
         Ok(rows.next().transpose()?)
@@ -468,8 +484,8 @@ impl Storage {
 
     pub fn add_bookmark(&self, b: &Bookmark) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO bookmarks (ts, app, title, note) VALUES (?1, ?2, ?3, ?4)",
-            params![b.ts, b.app, b.title, b.note],
+            "INSERT INTO bookmarks (ts, app, title, note, url) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![b.ts, b.app, b.title, b.note, b.url.as_deref().unwrap_or("")],
         )?;
         Ok(())
     }
@@ -477,11 +493,33 @@ impl Storage {
     pub fn bookmarks_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<Bookmark>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT ts, app, title, note FROM bookmarks WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?;
+            .prepare("SELECT ts, app, title, note, url FROM bookmarks WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?;
         let rows = stmt.query_map(params![from, to], |r| {
-            Ok(Bookmark { ts: r.get(0)?, app: r.get(1)?, title: r.get(2)?, note: r.get(3)? })
+            Ok(Bookmark {
+                ts: r.get(0)?,
+                app: r.get(1)?,
+                title: r.get(2)?,
+                note: r.get(3)?,
+                url: opt_url(r.get(4)?),
+            })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn delete_bookmark(&self, ts: Timestamp, note: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM bookmarks WHERE rowid = (SELECT rowid FROM bookmarks WHERE ts = ?1 AND note = ?2 LIMIT 1)",
+            params![ts, note],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_bookmark(&self, ts: Timestamp, old_note: &str, new_note: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE bookmarks SET note = ?3 WHERE rowid = (SELECT rowid FROM bookmarks WHERE ts = ?1 AND note = ?2 LIMIT 1)",
+            params![ts, old_note, new_note],
+        )?;
+        Ok(())
     }
 
     /// Снимок ПК и топ программ записываются одной транзакцией.
@@ -574,23 +612,34 @@ impl Storage {
             return Ok(vec![]);
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT app, title, MIN(ts), MAX(ts), COUNT(*) FROM samples
+            "SELECT app, title, MIN(ts), MAX(ts), COUNT(*), COALESCE(MAX(NULLIF(url, '')), '') FROM samples
              WHERE is_break = 0 AND idle_secs < ?1 AND app != ?2
              GROUP BY app, title ORDER BY MAX(ts) DESC",
         )?;
         let rows = stmt.query_map(params![LEGACY_IDLE_SECS, HIDDEN_APP], |r| {
-            Ok(SearchHit { app: r.get(0)?, title: r.get(1)?, first_ts: r.get(2)?, last_ts: r.get(3)?, count: r.get(4)? })
+            Ok(SearchHit {
+                app: r.get(0)?,
+                title: r.get(1)?,
+                first_ts: r.get(2)?,
+                last_ts: r.get(3)?,
+                count: r.get(4)?,
+                url: opt_url(r.get(5)?),
+            })
         })?;
         let q_ascii = q.is_ascii();
         let q_bytes = q.as_bytes();
         let mut out = Vec::with_capacity(limit.min(100));
         for hit in rows {
             let hit = hit?;
-            let matched = if q_ascii && hit.app.is_ascii() && hit.title.is_ascii() {
+            let url_ref = hit.url.as_deref().unwrap_or("");
+            let matched = if q_ascii && hit.app.is_ascii() && hit.title.is_ascii() && url_ref.is_ascii() {
                 hit.app.as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
                     || hit.title.as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
+                    || url_ref.as_bytes().windows(q_bytes.len()).any(|w| w.eq_ignore_ascii_case(q_bytes))
             } else {
-                hit.app.to_lowercase().contains(&q) || hit.title.to_lowercase().contains(&q)
+                hit.app.to_lowercase().contains(&q)
+                    || hit.title.to_lowercase().contains(&q)
+                    || url_ref.to_lowercase().contains(&q)
             };
             if matched {
                 out.push(hit);
@@ -637,7 +686,7 @@ mod tests {
     use super::*;
 
     fn sample(ts: i64, app: &str, title: &str) -> Sample {
-        Sample { ts, app: app.into(), title: title.into(), idle_secs: 0 }
+        Sample { ts, app: app.into(), title: title.into(), idle_secs: 0, url: None }
     }
 
     #[test]
@@ -655,7 +704,7 @@ mod tests {
     fn recording_settings_and_period_deletion_preserve_rules_and_outside_records() {
         let storage = Storage::open_in_memory().unwrap();
         let settings = RecordingSettings {
-            clipboard_enabled: false, retention_days: 30, excluded_apps: "notepad\nchrome".into(),
+            clipboard_enabled: false, retention_days: 30, excluded_apps: "notepad\nchrome".into(), record_urls: true,
         };
         storage.set_recording_settings(&settings).unwrap();
         let saved = storage.recording_settings().unwrap();
@@ -802,5 +851,32 @@ mod tests {
         let hits = st.search("БОРЩ", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Рецепт борща");
+    }
+
+    #[test]
+    fn urls_and_bookmark_crud_roundtrip() {
+        let st = Storage::open_in_memory().unwrap();
+        let mut s = sample(100, "chrome", "Docs");
+        s.url = Some("https://docs.rs/tauri".into());
+        st.insert_sample(&s).unwrap();
+        assert_eq!(st.last_sample().unwrap().unwrap().url.as_deref(), Some("https://docs.rs/tauri"));
+        let hits = st.search("docs.rs", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url.as_deref(), Some("https://docs.rs/tauri"));
+
+        st.add_bookmark(&Bookmark {
+            ts: 200,
+            app: "chrome".into(),
+            title: "Docs".into(),
+            note: "first".into(),
+            url: Some("https://docs.rs/tauri".into()),
+        }).unwrap();
+        st.update_bookmark(200, "first", "updated").unwrap();
+        let bm = st.bookmarks_between(0, 300).unwrap();
+        assert_eq!(bm.len(), 1);
+        assert_eq!(bm[0].note, "updated");
+        assert_eq!(bm[0].url.as_deref(), Some("https://docs.rs/tauri"));
+        st.delete_bookmark(200, "updated").unwrap();
+        assert!(st.bookmarks_between(0, 300).unwrap().is_empty());
     }
 }

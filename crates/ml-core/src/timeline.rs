@@ -19,6 +19,8 @@ pub const MAX_TITLES: usize = 12;
 pub struct TitleTime {
     pub title: String,
     pub secs: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -73,15 +75,18 @@ struct Acc {
     start: Timestamp,
     end: Timestamp,
     category: Category,
-    titles: HashMap<String, i64>,
+    titles: HashMap<String, (i64, Option<String>)>,
     active_secs: i64,
 }
 
 impl Acc {
     fn finish(self) -> TimelineBlock {
         let title_count = self.titles.len() as u32;
-        let mut titles: Vec<TitleTime> =
-            self.titles.into_iter().map(|(title, secs)| TitleTime { title, secs }).collect();
+        let mut titles: Vec<TitleTime> = self
+            .titles
+            .into_iter()
+            .map(|(title, (secs, url))| TitleTime { title, secs, url })
+            .collect();
         titles.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.title.cmp(&b.title)));
         titles.truncate(MAX_TITLES);
         TimelineBlock {
@@ -105,7 +110,11 @@ pub fn build(sessions: &[Session]) -> Vec<TimelineBlock> {
             Some(b) if b.app == s.app && s.start - b.end <= BLOCK_GAP_SECS => {
                 b.end = s.end;
                 b.active_secs += s.secs();
-                *b.titles.entry(title).or_default() += s.secs();
+                let entry = b.titles.entry(title).or_insert((0, None));
+                entry.0 += s.secs();
+                if s.url.is_some() {
+                    entry.1 = s.url.clone();
+                }
             }
             _ => blocks.push(Acc {
                 app: s.app.clone(),
@@ -113,7 +122,7 @@ pub fn build(sessions: &[Session]) -> Vec<TimelineBlock> {
                 end: s.end,
                 category: s.category,
                 active_secs: s.secs(),
-                titles: HashMap::from([(title, s.secs())]),
+                titles: HashMap::from([(title, (s.secs(), s.url.clone()))]),
             }),
         }
     }
@@ -125,7 +134,7 @@ mod tests {
     use super::*;
 
     fn session(start: i64, end: i64, app: &str, title: &str) -> Session {
-        Session { start, end, app: app.into(), title: title.into(), category: Category::Other }
+        Session { start, end, app: app.into(), title: title.into(), category: Category::Other, url: None }
     }
 
     #[test]
@@ -139,7 +148,7 @@ mod tests {
         assert_eq!(t.len(), 1);
         assert_eq!((t[0].start, t[0].end), (0, 600));
         assert_eq!(t[0].active_secs, 590);
-        assert_eq!(t[0].titles, vec![TitleTime { title: "Doc".into(), secs: 590 }]);
+        assert_eq!(t[0].titles, vec![TitleTime { title: "Doc".into(), secs: 590, url: None }]);
     }
 
     #[test]
@@ -154,7 +163,7 @@ mod tests {
         assert_eq!(t[0].title_count, 2);
         assert_eq!(t[0].titles[0].title, "B");
         assert_eq!(t[0].titles[0].secs, 300);
-        assert_eq!(t[0].titles[1], TitleTime { title: "A".into(), secs: 150 });
+        assert_eq!(t[0].titles[1], TitleTime { title: "A".into(), secs: 150, url: None });
     }
 
     #[test]

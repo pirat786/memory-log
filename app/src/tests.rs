@@ -45,6 +45,7 @@ mod week_comparison {
                 app: "editor".into(),
                 title: "Document".into(),
                 category: Category::Work,
+                url: None,
             }])
         })
         .unwrap();
@@ -1166,7 +1167,7 @@ mod sys_tools_extra {
 }
 
 mod sys_tools {
-    use crate::sys_tools::{fix_keyboard_layout, fix_keyboard_layout_with_target};
+    use crate::sys_tools::{fix_keyboard_layout, fix_keyboard_layout_with_target, validate_http_url};
 
     #[test]
     fn fixes_en_and_ru_keyboard_layout() {
@@ -1175,6 +1176,17 @@ mod sys_tools {
         assert_eq!(fix_keyboard_layout("Ghbdtn^ rfr ltkf&"), "Привет: как дела?");
         assert_eq!(fix_keyboard_layout_with_target("ghbdtn"), ("привет".into(), true));
         assert_eq!(fix_keyboard_layout_with_target("руддщ"), ("hello".into(), false));
+    }
+
+    #[test]
+    fn validates_only_http_and_https_urls() {
+        assert_eq!(
+            validate_http_url("https://example.com/a?b=1&c=2").unwrap(),
+            "https://example.com/a?b=1&c=2"
+        );
+        assert!(validate_http_url("file:///C:/Windows/calc.exe").is_err());
+        assert!(validate_http_url("javascript:alert(1)").is_err());
+        assert!(validate_http_url("cmd.exe").is_err());
     }
 }
 
@@ -1439,6 +1451,7 @@ mod perf_profile {
                     app: apps[idx].to_string(),
                     title: titles[idx].to_string(),
                     idle_secs: 0,
+                    url: None,
                 };
                 st.insert_sample(&s).unwrap();
             }
@@ -1550,6 +1563,7 @@ mod perf_profile {
                     app: "code".into(),
                     title: "tests.rs - memory-log".into(),
                     idle_secs: 0,
+                    url: None,
                 })
                 .unwrap()
         }));
