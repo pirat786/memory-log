@@ -108,8 +108,8 @@ pub fn resize_widget(app: &AppHandle, expanded: bool, height: Option<f64>, focus
     }
 }
 
-const PET_W: f64 = 156.0;
-const PET_H: f64 = 116.0;
+const PET_W: f64 = 160.0;
+const PET_H: f64 = 128.0;
 
 pub fn pet_bounds(app: &AppHandle) -> (i32, i32, i32) {
     let Some(w) = app.get_webview_window("pet") else { return (0, 800, 500) };

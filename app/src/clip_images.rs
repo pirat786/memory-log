@@ -89,7 +89,8 @@ pub fn to_data_url(mime: &str, data: &[u8]) -> String {
 }
 
 pub fn decode_to_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let img = image::load_from_memory(data).map_err(|e| format!("decode error: {e}"))?;
+    let img = image::load_from_memory_with_format(data, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("decode error: {e}"))?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Ok((w, h, rgba.into_raw()))

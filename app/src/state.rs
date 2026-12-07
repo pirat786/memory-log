@@ -314,15 +314,35 @@ impl AppState {
     /// Активное время за последние 7 дней (от старого к новому).
     pub fn week_overview(&self) -> Result<Vec<WeekDay>, String> {
         let today = time::today();
-        let st = self.storage.lock().map_err(|e| e.to_string())?;
-        (0..7)
-            .rev()
-            .map(|back| {
-                let date = today - chrono::Duration::days(back);
-                let sessions = self.sessions_for_day(&st, date).map_err(|e| e.to_string())?;
-                Ok(summary::week_day(&date.to_string(), &sessions))
-            })
-            .collect()
+        let first_date = today - chrono::Duration::days(6);
+        let range_from = time::day_bounds(first_date).0;
+        let range_to = time::day_bounds(today).1;
+        let (events, overrides) = {
+            let st = self.storage.lock().map_err(|e| e.to_string())?;
+            let e = |err: ml_storage::StorageError| err.to_string();
+            (
+                st.activity_between(range_from - sessions::MAX_GAP_SECS, range_to + sessions::MAX_GAP_SECS)
+                    .map_err(e)?,
+                st.category_overrides(range_from, range_to).map_err(e)?,
+            )
+        };
+        let mut out = Vec::with_capacity(7);
+        for back in (0..7).rev() {
+            let date = today - chrono::Duration::days(back);
+            let (from, to) = time::day_bounds(date);
+            let lo = events.partition_point(|e| e.timestamp() < from - sessions::MAX_GAP_SECS);
+            let hi = events.partition_point(|e| e.timestamp() < to + sessions::MAX_GAP_SECS);
+            let mut sessions = if lo < hi {
+                sessions::sessionize(&events[lo..hi], &self.categorizer, (from, to))
+            } else {
+                Vec::new()
+            };
+            if !overrides.is_empty() && !sessions.is_empty() {
+                apply_overrides(&mut sessions, &overrides);
+            }
+            out.push(summary::week_day(&date.to_string(), &sessions));
+        }
+        Ok(out)
     }
 
     pub fn synced_days(&self, date: &str, device: Option<&str>) -> Result<Vec<DeviceDay>, String> {

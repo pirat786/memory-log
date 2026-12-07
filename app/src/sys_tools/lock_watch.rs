@@ -110,14 +110,14 @@ pub(crate) fn format_prompt_message(target: &Path, lockers: &[LockingProcess]) -
 mod imp {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicIsize, Ordering};
 
     use sysinfo::{ProcessRefreshKind, System, UpdateKind};
     use windows::core::{Interface, PCWSTR, VARIANT};
     use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, HWND, WIN32_ERROR};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
-        COINIT_APARTMENTTHREADED,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::System::RestartManager::{
         RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
@@ -128,14 +128,15 @@ mod imp {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ControlTypePropertyId,
-        UIA_TextControlTypeId,
+        CUIAutomation, IUIAutomation, SetWinEventHook, TreeScope_Descendants, UnhookWinEvent,
+        HWINEVENTHOOK, UIA_ControlTypePropertyId, UIA_TextControlTypeId,
     };
     use windows::Win32::UI::Shell::{IWebBrowser2, IShellWindows, ShellWindows};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-        IsWindowVisible, MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST,
-        MB_YESNO,
+        DispatchMessageW, GetClassNameW, GetMessageW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, MessageBoxW, TranslateMessage, EVENT_SYSTEM_FOREGROUND, IDYES,
+        MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS,
     };
 
     use super::{
@@ -461,88 +462,119 @@ mod imp {
         }
     }
 
-    pub fn spawn_lock_watch() {
-        let _ = std::thread::Builder::new()
-            .name("lock-watch".into())
-            .spawn(|| {
-                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-                let mut sys = System::new();
-                let mut last_hwnd: isize = 0;
+    static ACTIVE_DIALOG_HWND: AtomicIsize = AtomicIsize::new(0);
 
-                loop {
-                    std::thread::sleep(Duration::from_millis(450));
+    fn handle_in_use_dialog(raw_hwnd: isize) {
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let hwnd = HWND(raw_hwnd as *mut _);
+        let texts = read_dialog_texts(hwnd);
+        let candidates = extract_candidate_names(&texts);
+        let dirs = explorer_open_dirs();
+        if let Some(target) = resolve_locked_path(&candidates, &dirs) {
+            let mut sys = System::new();
+            let lockers = find_lockers(&target, &mut sys);
+            if lockers.is_empty() {
+                crate::log::info(&format!(
+                    "lock-watch: {} — closable lockers not found",
+                    target.display()
+                ));
+            } else {
+                crate::log::info(&format!(
+                    "lock-watch: {} locked by {:?}",
+                    target.display(),
+                    lockers
+                        .iter()
+                        .map(|l| format!("{}:{}", l.name, l.pid))
+                        .collect::<Vec<_>>()
+                ));
 
-                    if last_hwnd != 0 {
-                        let prev = HWND(last_hwnd as *mut _);
-                        let alive = unsafe { IsWindow(prev).as_bool() && IsWindowVisible(prev).as_bool() };
-                        if !alive {
-                            last_hwnd = 0;
-                        }
-                    }
+                let body_w = wide(&format_prompt_message(&target, &lockers));
+                let title_w = wide("Memory Log — Кто держит файл");
+                let answer = unsafe {
+                    MessageBoxW(
+                        None,
+                        PCWSTR(body_w.as_ptr()),
+                        PCWSTR(title_w.as_ptr()),
+                        MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+                    )
+                };
 
-                    let hwnd = unsafe { GetForegroundWindow() };
-                    let raw_hwnd = hwnd.0 as isize;
-                    if raw_hwnd == 0 || raw_hwnd == last_hwnd {
-                        continue;
-                    }
-                    if !is_explorer_in_use_dialog(hwnd) {
-                        continue;
-                    }
-                    last_hwnd = raw_hwnd;
-
-                    let texts = read_dialog_texts(hwnd);
-                    let candidates = extract_candidate_names(&texts);
-                    let dirs = explorer_open_dirs();
-                    let Some(target) = resolve_locked_path(&candidates, &dirs) else {
-                        crate::log::info(&format!(
-                            "lock-watch: dialog detected, path unresolved (candidates={:?}, dirs={})",
-                            candidates,
-                            dirs.len()
-                        ));
-                        continue;
-                    };
-
-                    let lockers = find_lockers(&target, &mut sys);
-                    if lockers.is_empty() {
-                        crate::log::info(&format!(
-                            "lock-watch: {} — closable lockers not found",
-                            target.display()
-                        ));
-                        continue;
-                    }
-
-                    crate::log::info(&format!(
-                        "lock-watch: {} locked by {:?}",
-                        target.display(),
-                        lockers
-                            .iter()
-                            .map(|l| format!("{}:{}", l.name, l.pid))
-                            .collect::<Vec<_>>()
-                    ));
-
-                    let body_w = wide(&format_prompt_message(&target, &lockers));
-                    let title_w = wide("Memory Log — Кто держит файл");
-                    let answer = unsafe {
-                        MessageBoxW(
-                            None,
-                            PCWSTR(body_w.as_ptr()),
-                            PCWSTR(title_w.as_ptr()),
-                            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
-                        )
-                    };
-
-                    if answer == IDYES {
-                        for p in &lockers {
-                            match terminate_pid(p.pid) {
-                                Ok(()) => crate::log::info(&format!(
-                                    "lock-watch: terminated {} (PID {})",
-                                    p.name, p.pid
-                                )),
-                                Err(e) => crate::log::info(&format!("lock-watch: {e}")),
-                            }
+                if answer == IDYES {
+                    for p in &lockers {
+                        match terminate_pid(p.pid) {
+                            Ok(()) => crate::log::info(&format!(
+                                "lock-watch: terminated {} (PID {})",
+                                p.name, p.pid
+                            )),
+                            Err(e) => crate::log::info(&format!("lock-watch: {e}")),
                         }
                     }
                 }
+            }
+        } else {
+            crate::log::info(&format!(
+                "lock-watch: dialog detected, path unresolved (candidates={:?}, dirs={})",
+                candidates,
+                dirs.len()
+            ));
+        }
+        if com_ok {
+            unsafe { CoUninitialize(); }
+        }
+        ACTIVE_DIALOG_HWND.store(0, Ordering::Relaxed);
+    }
+
+    unsafe extern "system" fn on_foreground(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        hwnd: HWND,
+        _id_obj: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let raw_hwnd = hwnd.0 as isize;
+        if raw_hwnd == 0 || !IsWindowVisible(hwnd).as_bool() || !is_explorer_in_use_dialog(hwnd) {
+            return;
+        }
+        if ACTIVE_DIALOG_HWND
+            .compare_exchange(0, raw_hwnd, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        if std::thread::Builder::new()
+            .name("lock-watch-prompt".into())
+            .spawn(move || handle_in_use_dialog(raw_hwnd))
+            .is_err()
+        {
+            ACTIVE_DIALOG_HWND.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn spawn_lock_watch() {
+        let _ = std::thread::Builder::new()
+            .name("lock-watch".into())
+            .spawn(|| unsafe {
+                let hook = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    None,
+                    Some(on_foreground),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                );
+                if hook.is_invalid() {
+                    crate::log::info("lock-watch: failed to install SetWinEventHook");
+                    return;
+                }
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let _ = UnhookWinEvent(hook);
             });
     }
 }

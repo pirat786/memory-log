@@ -70,7 +70,6 @@ pub(crate) mod perf_alloc {
     static GLOBAL: CountingAllocator = CountingAllocator;
 }
 mod tray;
-#[cfg(windows)]
 mod updater;
 mod week_comparison;
 mod window;
@@ -119,7 +118,7 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
-            #[cfg(windows)]
+            #[cfg(all(windows, feature = "updater"))]
             if updater::updater_configured(app.handle().clone()) {
                 app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
                 app.manage(updater::PendingUpdate::default());
@@ -172,11 +171,8 @@ fn main() {
             commands::sync_device_days,
             commands::sync_search,
             commands::sync_remove_peer,
-            #[cfg(windows)]
             updater::updater_configured,
-            #[cfg(windows)]
             updater::check_update,
-            #[cfg(windows)]
             updater::install_update,
             commands::search,
             commands::add_bookmark,
