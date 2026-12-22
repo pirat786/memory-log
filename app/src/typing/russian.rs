@@ -23,6 +23,7 @@ pub(super) fn en_words() -> &'static str {
     &model().en_words
 }
 
+#[cfg(test)]
 pub(super) fn ru_zipf() -> &'static str {
     &model().ru_zipf
 }
@@ -138,7 +139,8 @@ pub(super) fn compound(first: &str, last: &str) -> Option<&'static str> {
 }
 
 // Repair a misplaced space between two Russian tokens without touching valid pairs.
-pub(super) fn repair_space(first: &str, second: &str) -> Option<String> {
+#[allow(dead_code)]
+pub fn repair_space(first: &str, second: &str) -> Option<String> {
     if first.is_empty() || second.is_empty() || (contains(first) && contains(second)) {
         return None;
     }
@@ -291,6 +293,13 @@ fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
                 intermediates.push((buf.clone(), 30));
             }
         }
+        if chars[i] == 'т' && i + 1 < chars.len() && chars[i + 1] == 'с' {
+            buf.clear();
+            buf.extend(&chars[..=i]);
+            buf.push('ь');
+            buf.extend(&chars[i + 1..]);
+            intermediates.push((buf.clone(), 35));
+        }
     }
 
     let mut best: Option<&'static str> = None;
@@ -415,7 +424,12 @@ pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
         for letter in ('а'..='я').chain(['ё']) {
             buf.push(letter);
             buf.extend(&chars[i..]);
-            test(&buf, 10, false, false);
+            let ins_bonus = if letter == 'ь' && i > 0 && chars[i - 1] == 'т' {
+                25
+            } else {
+                10
+            };
+            test(&buf, ins_bonus, false, letter == 'ь' && i > 0 && chars[i - 1] == 'т');
             buf.truncate(start);
             if i < chars.len() {
                 buf.push(letter);
