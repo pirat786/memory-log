@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone, Utc};
-use ml_collector::LiveSystemProbe;
 use ml_core::categorize::apply_overrides;
 use ml_core::model::{CategoryOverride, OverrideScope, RecordingSettings, Session};
 use ml_core::privacy::HIDDEN_APP;
@@ -74,7 +73,6 @@ pub struct AppState {
     language: Mutex<String>,
     /// Пункты меню трея: при смене языка их подписи обновляются.
     pub tray_items: Mutex<Vec<(&'static str, tauri::menu::MenuItem<tauri::Wry>)>>,
-    pub live_system: Mutex<Option<LiveSystemProbe>>,
     recording_settings_cache: Mutex<RecordingSettings>,
 }
 
@@ -198,7 +196,6 @@ impl AppState {
             db_path: db_path.to_path_buf(),
             language: Mutex::new(initial_language(db_path)),
             tray_items: Mutex::new(Vec::new()),
-            live_system: Mutex::new(None),
             recording_settings_cache: Mutex::new(initial_recording),
         })
     }

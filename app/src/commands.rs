@@ -1,6 +1,5 @@
 use std::sync::{atomic::Ordering, Arc};
 
-use ml_collector::LiveSystem;
 use ml_core::{DaySummary, SearchHit, WeekDay};
 use ml_core::model::{CategoryOverride, RecordingSettings};
 use tauri::{AppHandle, Manager, State};
@@ -8,7 +7,6 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::state::{AppState, Status};
 use crate::cloud::{self, SyncStatus};
-use crate::sys_tools::{CleanResult, JunkCategory};
 
 type Shared<'a> = State<'a, Arc<AppState>>;
 
@@ -257,48 +255,6 @@ pub fn get_autostart(app: AppHandle) -> bool {
 pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     let launcher = app.autolaunch();
     if enabled { launcher.enable() } else { launcher.disable() }.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn live_system(state: Shared<'_>) -> Result<LiveSystem, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = state.live_system.lock().map_err(|e| e.to_string())?;
-        let first = guard.is_none();
-        let probe = guard.get_or_insert_with(ml_collector::LiveSystemProbe::new);
-        if first {
-            std::thread::sleep(std::time::Duration::from_millis(180));
-        }
-        Ok(probe.snapshot())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn kill_process(state: Shared<'_>, name: String) -> Result<usize, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = state.live_system.lock().map_err(|e| e.to_string())?;
-        let probe = guard.get_or_insert_with(ml_collector::LiveSystemProbe::new);
-        probe.kill_process(&name)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn scan_junk(min_age_hours: u64) -> Result<Vec<JunkCategory>, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::sys_tools::scan_junk(min_age_hours))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn clean_junk(ids: Vec<String>, min_age_hours: u64) -> Result<CleanResult, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::sys_tools::clean_junk(&ids, min_age_hours))
-        .await
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

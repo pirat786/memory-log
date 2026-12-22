@@ -18,11 +18,11 @@ VERSION = 1
 MAX_POS = 128
 
 
-def write_qmat(buf: bytearray, t: torch.Tensor) -> None:
+def write_qmat(buf: bytearray, t: torch.Tensor, max_q: int = 15) -> None:
     arr = t.detach().cpu().float().numpy()
     rows, cols = arr.shape
-    scales = np.maximum(np.abs(arr).max(axis=1) / 127.0, 1e-8).astype("<f4")
-    q = np.clip(np.rint(arr / scales[:, None]), -127, 127).astype(np.int8)
+    scales = np.maximum(np.abs(arr).max(axis=1) / float(max_q), 1e-8).astype("<f4")
+    q = np.clip(np.rint(arr / scales[:, None]), -max_q, max_q).astype(np.int8)
     buf.extend(struct.pack("<II", rows, cols))
     buf.extend(scales.tobytes())
     buf.extend(q.tobytes())
