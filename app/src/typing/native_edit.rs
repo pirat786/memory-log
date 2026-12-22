@@ -154,7 +154,7 @@ mod tests {
             )
             .unwrap();
             let mut stats = [0usize; 3];
-            let samples = include_str!("../../keyboard-model/ru_zipf.txt")
+            let samples = super::super::russian::ru_zipf()
                 .lines()
                 .flat_map(|line| line.split_whitespace().skip(1))
                 .filter(|s| (6..=12).contains(&s.chars().count()))

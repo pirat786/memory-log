@@ -1,16 +1,103 @@
-//! Rank single edits by type and corpus frequency. A corpus is not a spelling authority.
-use std::{collections::HashMap, sync::LazyLock};
+// Rank single edits, keyboard-adjacent/orthographic typos, 2-edit long words, and space shifts.
+use super::model::{decode, ModelData};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, OnceLock},
+};
+
+static MODEL_DATA: OnceLock<ModelData> = OnceLock::new();
+
+#[allow(dead_code)]
+pub fn set_model(data: ModelData) {
+    let _ = MODEL_DATA.set(data);
+}
+
+fn model() -> &'static ModelData {
+    MODEL_DATA.get_or_init(|| {
+        decode(include_bytes!("../../keyboard-model/ru_model.mlm"))
+            .expect("invalid embedded keyboard model")
+    })
+}
+
+pub(super) fn en_words() -> &'static str {
+    &model().en_words
+}
+
+pub(super) fn ru_zipf() -> &'static str {
+    &model().ru_zipf
+}
 
 static DICTIONARY: LazyLock<HashMap<&'static str, u32>> = LazyLock::new(|| {
-    // Each line shares a Zipf score in hundredths. Borrow words from the executable.
+    // Each line shares a Zipf score in hundredths. Borrow words from the decoded model.
     let mut index = HashMap::with_capacity(217000);
-    for line in include_str!("../../keyboard-model/ru_zipf.txt").lines() {
+    for line in model().ru_zipf.lines() {
         let (score, words) = line.split_once(' ').expect("missing Russian frequency bin");
         let score = score.parse::<u32>().expect("invalid Zipf score");
         index.extend(words.split_ascii_whitespace().map(|word| (word, score)));
     }
     index
 });
+
+fn key_pos(ch: char) -> Option<(i8, i8)> {
+    const ROWS: [&str; 3] = [
+        "йцукенгшщзхъ",
+        "фывапролджэ",
+        "ячсмитьбю",
+    ];
+    if ch == 'ё' {
+        return Some((0, -2));
+    }
+    for (r, row) in ROWS.iter().enumerate() {
+        if let Some(c) = row.chars().position(|k| k == ch) {
+            return Some((r as i8, (c as i8) * 2 + r as i8));
+        }
+    }
+    None
+}
+
+fn is_adjacent(a: char, b: char) -> bool {
+    a != b
+        && matches!(
+            (key_pos(a), key_pos(b)),
+            (Some((r1, c1)), Some((r2, c2))) if r1.abs_diff(r2) <= 1 && c1.abs_diff(c2) <= 2
+        )
+}
+
+#[allow(dead_code)]
+pub fn adjacent_letters(ch: char) -> Vec<char> {
+    ('а'..='я')
+        .chain(['ё'])
+        .filter(|&c| is_adjacent(ch, c))
+        .collect()
+}
+
+pub fn is_orthographic_pair(a: char, b: char) -> bool {
+    matches!(
+        (a, b),
+        ('о', 'а')
+            | ('а', 'о')
+            | ('е', 'и')
+            | ('и', 'е')
+            | ('е', 'я')
+            | ('я', 'е')
+            | ('и', 'я')
+            | ('я', 'и')
+            | ('з', 'с')
+            | ('с', 'з')
+            | ('д', 'т')
+            | ('т', 'д')
+            | ('б', 'п')
+            | ('п', 'б')
+            | ('в', 'ф')
+            | ('ф', 'в')
+            | ('г', 'к')
+            | ('к', 'г')
+            | ('ж', 'ш')
+            | ('ш', 'ж')
+            | ('г', 'в')
+            | ('в', 'г')
+    )
+}
 
 pub(super) fn contains(word: &str) -> bool {
     DICTIONARY.contains_key(word)
@@ -33,8 +120,9 @@ pub(super) fn compound(first: &str, last: &str) -> Option<&'static str> {
     if last.len() < 6 || contains(last) {
         return None;
     }
-    static FORMS: LazyLock<Vec<(&str, &str, &str)>> = LazyLock::new(|| {
-        include_str!("../../keyboard-model/ru_compounds.txt")
+    static FORMS: LazyLock<Vec<(&'static str, &'static str, &'static str)>> = LazyLock::new(|| {
+        model()
+            .ru_compounds
             .lines()
             .filter_map(|s| {
                 let (a, b) = s.split_once('-')?;
@@ -47,6 +135,52 @@ pub(super) fn compound(first: &str, last: &str) -> Option<&'static str> {
         .filter(|(_, a, b)| (last == *b || missing_char(last, b)) && (first == *a || missing_char(first, a)));
     let result = candidates.next()?.0;
     candidates.next().is_none().then_some(result)
+}
+
+// Repair a misplaced space between two Russian tokens without touching valid pairs.
+pub(super) fn repair_space(first: &str, second: &str) -> Option<String> {
+    if first.is_empty() || second.is_empty() || (contains(first) && contains(second)) {
+        return None;
+    }
+    let mut best: Option<(u32, String)> = None;
+    let mut consider = |score: u32, text: String| {
+        if best.as_ref().is_none_or(|(s, _)| score > *s) {
+            best = Some((score, text));
+        }
+    };
+    let merged = format!("{first}{second}");
+    if merged.chars().count() >= 5 {
+        if let Some(&freq) = DICTIONARY.get(merged.as_str()) {
+            if freq >= 420 {
+                consider(freq + 100, merged);
+            }
+        }
+    }
+    if second.chars().count() >= 3 {
+        let ch = second.chars().next()?;
+        let a = format!("{first}{ch}");
+        let b = &second[ch.len_utf8()..];
+        if a.chars().count() >= 2 {
+            if let (Some(&f1), Some(&f2)) = (DICTIONARY.get(a.as_str()), DICTIONARY.get(b)) {
+                if f1 >= 350 && f2 >= 350 && f1 + f2 >= 900 {
+                    consider(f1 + f2, format!("{a} {b}"));
+                }
+            }
+        }
+    }
+    if first.chars().count() >= 3 {
+        let ch = first.chars().next_back()?;
+        let a = &first[..first.len() - ch.len_utf8()];
+        let b = format!("{ch}{second}");
+        if b.chars().count() >= 2 {
+            if let (Some(&f1), Some(&f2)) = (DICTIONARY.get(a), DICTIONARY.get(b.as_str())) {
+                if f1 >= 350 && f2 >= 350 && f1 + f2 >= 900 {
+                    consider(f1 + f2, format!("{a} {b}"));
+                }
+            }
+        }
+    }
+    best.map(|(_, s)| s)
 }
 
 // In a burst with other errors, prefer a missing key if the surrounding
@@ -76,7 +210,7 @@ pub(super) fn insertion(word: &str) -> Option<&'static str> {
 
 // Same alphabet as tools/build_ru_model.py, with a boundary on each side.
 pub(super) fn rarest_trigram(chars: &[char]) -> u8 {
-    const COUNTS: &[u8; 34 * 34 * 34] = include_bytes!("../../keyboard-model/ru_trigrams.bin");
+    let counts = &model().ru_trigrams;
     let mut previous = 33;
     let mut rarest = u8::MAX;
     for (i, &ch) in chars.iter().chain([&' ']).enumerate() {
@@ -88,7 +222,7 @@ pub(super) fn rarest_trigram(chars: &[char]) -> u8 {
         };
         let triple = previous * 34 + letter;
         if i > 0 {
-            rarest = rarest.min(COUNTS[triple]);
+            rarest = rarest.min(counts.get(triple).copied().unwrap_or(0));
         }
         previous = triple % (34 * 34);
     }
@@ -111,15 +245,115 @@ fn likely_omission(word: &str, chars: &[char], entry: &str, freq: u32, lead: u32
         && rarest_trigram(chars) <= 1
 }
 
-pub(super) const BINS: usize = 3 * 3 * 4 * 3 * 2;
-const MODEL: &[u8; BINS] = include_bytes!("../../keyboard-model/ru_confidence.bin");
+#[allow(dead_code)]
+pub const BINS: usize = 3 * 3 * 4 * 3 * 2 * 2;
 
 pub(super) fn best(word: &str) -> Option<(&'static str, bool)> {
-    rank(word).map(|(entry, automatic, bin)| (entry, automatic || bin.is_some_and(|i| MODEL[i] != 0)))
+    let weights = &model().ru_confidence;
+    rank(word).map(|(entry, automatic, bin)| {
+        (
+            entry,
+            automatic || bin.is_some_and(|i| weights.get(i).copied().unwrap_or(0) != 0),
+        )
+    })
+}
+
+fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
+    if !(7..=24).contains(&chars.len()) {
+        return None;
+    }
+    let mut intermediates: Vec<(String, u32)> = Vec::new();
+    let mut buf = String::with_capacity(chars.len() * 2 + 2);
+    for i in 0..chars.len() {
+        let repeated = i > 0 && chars[i - 1] == chars[i];
+        let adjacent_del = (i > 0 && is_adjacent(chars[i], chars[i - 1]))
+            || (i + 1 < chars.len() && is_adjacent(chars[i], chars[i + 1]));
+        if repeated || adjacent_del {
+            buf.clear();
+            buf.extend(&chars[..i]);
+            buf.extend(&chars[i + 1..]);
+            intermediates.push((buf.clone(), if repeated { 40 } else { 20 }));
+        }
+        if i + 1 < chars.len() && chars[i] != chars[i + 1] {
+            buf.clear();
+            buf.extend(&chars[..i]);
+            buf.push(chars[i + 1]);
+            buf.push(chars[i]);
+            buf.extend(&chars[i + 2..]);
+            intermediates.push((buf.clone(), 40));
+        }
+        for letter in ('а'..='я').chain(['ё']) {
+            if is_orthographic_pair(chars[i], letter) {
+                buf.clear();
+                buf.extend(&chars[..i]);
+                buf.push(letter);
+                buf.extend(&chars[i + 1..]);
+                intermediates.push((buf.clone(), 30));
+            }
+        }
+    }
+
+    let mut best: Option<&'static str> = None;
+    let mut highest = 0u32;
+    let mut second = 0u32;
+    let mut test = |candidate: &str, bonus: u32| {
+        let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
+            return;
+        };
+        let score = freq + bonus;
+        if score > highest {
+            if best != Some(entry) {
+                second = highest;
+            }
+            highest = score;
+            best = Some(entry);
+        } else if best != Some(entry) {
+            second = second.max(score);
+        }
+    };
+
+    for (inter, base_bonus) in intermediates {
+        let ic: Vec<_> = inter.chars().collect();
+        for i in 0..=ic.len() {
+            buf.clear();
+            buf.extend(&ic[..i]);
+            let start = buf.len();
+            if i + 1 < ic.len() {
+                buf.push(ic[i + 1]);
+                buf.push(ic[i]);
+                buf.extend(&ic[i + 2..]);
+                test(&buf, base_bonus + 40);
+                buf.truncate(start);
+            }
+            if i < ic.len() {
+                buf.extend(&ic[i + 1..]);
+                test(&buf, base_bonus + 15);
+                buf.truncate(start);
+            }
+            for letter in ('а'..='я').chain(['ё']) {
+                buf.push(letter);
+                buf.extend(&ic[i..]);
+                test(&buf, base_bonus);
+                buf.truncate(start);
+                if i < ic.len() && (is_adjacent(ic[i], letter) || is_orthographic_pair(ic[i], letter)) {
+                    buf.push(letter);
+                    buf.extend(&ic[i + 1..]);
+                    test(&buf, base_bonus + 30);
+                    buf.truncate(start);
+                }
+            }
+        }
+    }
+
+    let entry = best?;
+    let freq = DICTIONARY[entry];
+    let first = entry.chars().next()?;
+    let starts_ok = first == chars[0] || is_orthographic_pair(first, chars[0]);
+    (starts_ok && freq >= 380 && (second == 0 || highest >= second + 200)).then_some(entry)
 }
 
 // The offline trainer uses the same candidates and features as the desktop app.
-pub(super) fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
+pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
     let chars: Vec<_> = word.chars().collect();
     if !(4..=32).contains(&chars.len()) || contains(word) {
         return None;
@@ -133,21 +367,21 @@ pub(super) fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
             None
         }
     });
-    let mut best = None;
+    let mut best: Option<(&'static str, bool, bool)> = None;
     let mut highest = 0u32;
     let mut second = 0u32;
-    let mut test = |candidate: &str, bonus: u32, transposed: bool| {
+    let mut test = |candidate: &str, bonus: u32, transposed: bool, near: bool| {
         let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
             return;
         };
         let score = freq + bonus;
         if score > highest {
-            if !matches!(best, Some((s,_)) if s == entry) {
+            if !matches!(best, Some((s, _, _)) if s == entry) {
                 second = highest;
             }
             highest = score;
-            best = Some((entry, transposed));
-        } else if !matches!(best, Some((s,_)) if s == entry) {
+            best = Some((entry, transposed, near));
+        } else if !matches!(best, Some((s, _, _)) if s == entry) {
             second = second.max(score);
         }
     };
@@ -160,35 +394,48 @@ pub(super) fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
             buf.push(chars[i + 1]);
             buf.push(chars[i]);
             buf.extend(&chars[i + 2..]);
-            test(&buf, 100, true);
+            test(&buf, 100, true, true);
             buf.truncate(start);
         }
         if i < chars.len() {
             buf.extend(&chars[i + 1..]);
             let repeated = i > 0 && chars[i - 1] == chars[i];
-            test(&buf, if repeated { 90 } else { 15 }, false);
+            let adj_del = (i > 0 && is_adjacent(chars[i], chars[i - 1]))
+                || (i + 1 < chars.len() && is_adjacent(chars[i], chars[i + 1]));
+            let (bonus, near) = if repeated {
+                (90, true)
+            } else if adj_del {
+                (45, true)
+            } else {
+                (15, false)
+            };
+            test(&buf, bonus, false, near);
             buf.truncate(start);
         }
         for letter in ('а'..='я').chain(['ё']) {
             buf.push(letter);
             buf.extend(&chars[i..]);
-            test(&buf, 10, false);
+            test(&buf, 10, false, false);
             buf.truncate(start);
             if i < chars.len() {
                 buf.push(letter);
                 buf.extend(&chars[i + 1..]);
-                // Voiced and unvoiced consonants are often confused before another consonant.
-                let bonus = if Some(letter) == paired_initial && i == 0 && chars.len() >= 6 {
-                    170
+                // Voiced/unvoiced initials, adjacent keys, and orthographic pairs get priority.
+                let (bonus, near) = if Some(letter) == paired_initial && i == 0 && chars.len() >= 6 {
+                    (170, true)
+                } else if is_adjacent(chars[i], letter) {
+                    (60, true)
+                } else if is_orthographic_pair(chars[i], letter) {
+                    (50, true)
                 } else {
-                    0
+                    (0, false)
                 };
-                test(&buf, bonus, false);
+                test(&buf, bonus, false, near);
                 buf.truncate(start);
             }
         }
     }
-    best.map(|(entry, swapped)| {
+    if let Some((entry, swapped, near_edit)) = best {
         // Scores are hundredths of a log10 frequency. Keep close alternatives manual.
         let freq = DICTIONARY[entry];
         let confident_swap = swapped && chars.len() >= 5 && highest >= second + 100;
@@ -214,12 +461,15 @@ pub(super) fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
                 std::cmp::Ordering::Greater => 2,
             };
             let rare = usize::from(rarest_trigram(&chars) <= 1);
-            Some((((length * 3 + popularity) * 4 + lead) * 3 + edit) * 2 + rare)
+            let near = usize::from(near_edit);
+            Some(((((length * 3 + popularity) * 4 + lead) * 3 + edit) * 2 + rare) * 2 + near)
         } else {
             None
         };
-        (entry, baseline, bin)
-    })
+        Some((entry, baseline, bin))
+    } else {
+        rank_two_edits(&chars).map(|entry| (entry, true, None))
+    }
 }
 
 #[cfg(test)]
@@ -266,14 +516,27 @@ mod tests {
             ("програмимрование", "программирование"),
             ("правиьность", "правильность"),
             ("здраствуй", "здравствуй"),
+            ("сенодня", "сегодня"),
+            ("привкт", "привет"),
+            ("спвсибо", "спасибо"),
+            ("пожалусто", "пожалуйста"),
+            ("пажалуста", "пожалуйста"),
+            ("сиводня", "сегодня"),
         ] {
             assert_eq!(best(src).map(|p| p.0), Some(dst), "{src}");
         }
         assert!(best("првиет").unwrap().1);
-        for word in ["русском", "сегодня", "проверить", "ещё", "программы", "привет"]
-        {
+        for word in ["русском", "сегодня", "проверить", "ещё", "программы", "привет"] {
             assert!(contains(word), "{word}");
             assert!(best(word).is_none());
         }
+    }
+
+    #[test]
+    fn space_shift_and_merge_repairs() {
+        assert_eq!(repair_space("на", "стак").as_deref(), Some("нас так"));
+        assert_eq!(repair_space("се", "годня").as_deref(), Some("сегодня"));
+        assert_eq!(repair_space("мыв", "се").as_deref(), Some("мы все"));
+        assert_eq!(repair_space("на", "стол"), None);
     }
 }

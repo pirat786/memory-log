@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 
 // Protect real English words from automatic layout conversion.
 fn is_english(word: &str) -> bool {
-    const WORDS: &str = include_str!("../../keyboard-model/words.txt");
-    static INDEX: LazyLock<std::collections::HashSet<&str>> = LazyLock::new(|| WORDS.lines().collect());
+    static INDEX: LazyLock<std::collections::HashSet<&'static str>> =
+        LazyLock::new(|| super::russian::en_words().lines().collect());
     INDEX.contains(word)
 }
 
@@ -184,6 +184,15 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
                     tokens.next();
                     noisy = true;
                     continue;
+                }
+                if tail.chars().all(|c| matches!(c, 'а'..='я' | 'ё')) {
+                    if let Some(form) = super::russian::repair_space(&lower, tail) {
+                        let fixed = if lower == token { form } else { title(&form) };
+                        parts.push((token, &next[tail.len()..], Some(fixed)));
+                        tokens.next();
+                        noisy = true;
+                        continue;
+                    }
                 }
             }
         }
@@ -480,9 +489,13 @@ mod tests {
             (":bpym", "Жизнь"),
             ("<eltn", "Будет"),
             ("z pyf.", "я знаю"),
+            ("на стак", "нас так"),
+            ("се годня", "сегодня"),
+            ("мыв се", "мы все"),
         ] {
             assert_eq!(suggest(&cfg, src).map(|s| s.text), Some(dst.to_string()), "{src}");
         }
+        assert!(suggest(&cfg, "на стол").is_none());
         assert_eq!(suffix("hf,jnf."), Some("hf,jnf."));
         assert_eq!(suffix("z pyf."), Some("z pyf."));
         assert_eq!(

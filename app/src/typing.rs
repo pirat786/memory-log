@@ -7,6 +7,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 #[cfg(windows)]
 mod desktop;
+pub(crate) mod model;
 #[cfg(windows)]
 mod native_edit;
 mod russian;
