@@ -396,12 +396,11 @@ fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
         .then_some(entry)
 }
 
-// The offline trainer uses the same candidates and features as the desktop app.
-pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
-    let chars: Vec<_> = word.chars().collect();
-    if !(4..=32).contains(&chars.len()) || contains(word) {
-        return None;
-    }
+fn for_each_one_edit(
+    chars: &[char],
+    capacity: usize,
+    mut test: impl FnMut(&str, u32, bool, bool),
+) {
     let paired_initial = "бвгджз".chars().zip("пфктшс".chars()).find_map(|(a, b)| {
         if chars[0] == a {
             Some(b)
@@ -411,25 +410,7 @@ pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
             None
         }
     });
-    let mut best: Option<(&'static str, bool, bool)> = None;
-    let mut highest = 0u32;
-    let mut second = 0u32;
-    let mut test = |candidate: &str, bonus: u32, transposed: bool, near: bool| {
-        let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
-            return;
-        };
-        let score = freq + bonus;
-        if score > highest {
-            if !matches!(best, Some((s, _, _)) if s == entry) {
-                second = highest;
-            }
-            highest = score;
-            best = Some((entry, transposed, near));
-        } else if !matches!(best, Some((s, _, _)) if s == entry) {
-            second = second.max(score);
-        }
-    };
-    let mut buf = String::with_capacity(word.len() + 2);
+    let mut buf = String::with_capacity(capacity);
     for i in 0..=chars.len() {
         buf.clear();
         buf.extend(&chars[..i]);
@@ -464,32 +445,68 @@ pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
             } else {
                 10
             };
-            test(&buf, ins_bonus, false, letter == 'ь' && i > 0 && chars[i - 1] == 'т');
+            test(
+                &buf,
+                ins_bonus,
+                false,
+                letter == 'ь' && i > 0 && chars[i - 1] == 'т',
+            );
             buf.truncate(start);
             if i < chars.len() {
                 buf.push(letter);
                 buf.extend(&chars[i + 1..]);
                 // Voiced/unvoiced initials, adjacent keys, and orthographic pairs get priority.
-                let (bonus, near) = if Some(letter) == paired_initial && i == 0 && chars.len() >= 6 {
-                    (170, true)
-                } else if is_adjacent(chars[i], letter) {
-                    (60, true)
-                } else if is_orthographic_pair(chars[i], letter) {
-                    (50, true)
-                } else {
-                    (0, false)
-                };
+                let (bonus, near) =
+                    if Some(letter) == paired_initial && i == 0 && chars.len() >= 6 {
+                        (170, true)
+                    } else if is_adjacent(chars[i], letter) {
+                        (60, true)
+                    } else if is_orthographic_pair(chars[i], letter) {
+                        (50, true)
+                    } else {
+                        (0, false)
+                    };
                 test(&buf, bonus, false, near);
                 buf.truncate(start);
             }
         }
     }
+}
+
+// The offline trainer uses the same candidates and features as the desktop app.
+pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
+    let chars: Vec<_> = word.chars().collect();
+    if !(4..=32).contains(&chars.len()) || contains(word) {
+        return None;
+    }
+    let mut best: Option<(&'static str, bool, bool)> = None;
+    let mut highest = 0u32;
+    let mut second = 0u32;
+    for_each_one_edit(&chars, word.len() + 2, |candidate, bonus, transposed, near| {
+        let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
+            return;
+        };
+        let score = freq + bonus;
+        if score > highest {
+            if !matches!(best, Some((s, _, _)) if s == entry) {
+                second = highest;
+            }
+            highest = score;
+            best = Some((entry, transposed, near));
+        } else if !matches!(best, Some((s, _, _)) if s == entry) {
+            second = second.max(score);
+        }
+    });
     if let Some((entry, swapped, near_edit)) = best {
         // Scores are hundredths of a log10 frequency. Keep close alternatives manual.
         let freq = DICTIONARY[entry];
         let confident_swap = swapped && chars.len() >= 5 && highest >= second + 100;
         let clear_edit = chars.len() >= 6 && freq >= 360 && highest >= second + 160;
-        let unique_long = chars.len() >= 8 && second == 0 && freq >= 300;
+        let unique_long = (chars.len() >= 8 && second == 0 && freq >= 300)
+            || (chars.len() >= 10
+                && second == 0
+                && freq >= 200
+                && (near_edit || rarest_trigram(&chars) <= 1));
         let omitted = likely_omission(word, &chars, entry, freq, highest - second);
         let baseline = confident_swap || clear_edit || unique_long || omitted;
         let bin = if !baseline
@@ -519,6 +536,41 @@ pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
     } else {
         rank_two_edits(&chars).map(|entry| (entry, true, None))
     }
+}
+
+pub(super) fn ambiguous_candidates(word: &str) -> Vec<(&'static str, u32)> {
+    let chars: Vec<_> = word.chars().collect();
+    if !(4..=24).contains(&chars.len())
+        || !chars.iter().all(|c| matches!(c, 'а'..='я' | 'ё'))
+        || contains(word)
+    {
+        return Vec::new();
+    }
+    let mut found: HashMap<&'static str, (u32, u32)> = HashMap::new();
+    for_each_one_edit(&chars, word.len() + 2, |candidate, bonus, _, _| {
+        let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
+            return;
+        };
+        if freq < 280 {
+            return;
+        }
+        let score = freq + bonus;
+        found
+            .entry(entry)
+            .and_modify(|e| e.1 = e.1.max(score))
+            .or_insert((freq, score));
+    });
+    let mut list: Vec<(&'static str, u32, u32)> = found
+        .into_iter()
+        .map(|(entry, (freq, score))| (entry, freq, score))
+        .collect();
+    list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
+    let Some(&(_, _, top_score)) = list.first() else {
+        return Vec::new();
+    };
+    list.retain(|&(_, _, score)| score + 180 >= top_score);
+    list.truncate(4);
+    list.into_iter().map(|(entry, freq, _)| (entry, freq)).collect()
 }
 
 #[cfg(test)]

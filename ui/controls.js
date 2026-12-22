@@ -73,8 +73,6 @@ async function loadRecordingSettings() {
   recordingSettings = await invoke("recording_settings");
   $("recordClipboard").checked = recordingSettings.clipboard_enabled;
   $("recordUrls").checked = recordingSettings.record_urls ?? true;
-  $("retentionDays").value = recordingSettings.retention_days;
-  $("excludedApps").value = recordingSettings.excluded_apps;
   $("recordingFields").disabled = false;
 }
 
@@ -87,13 +85,10 @@ function settingsAction(form, task) {
 async function saveRecording(form) {
   const settings = {
     clipboard_enabled: $("recordClipboard").checked,
-    retention_days: $("retentionDays").valueAsNumber,
-    excluded_apps: $("excludedApps").value,
+    retention_days: recordingSettings?.retention_days ?? 0,
+    excluded_apps: recordingSettings?.excluded_apps ?? "",
     record_urls: $("recordUrls").checked,
   };
-  const previous = recordingSettings.retention_days;
-  if (settings.retention_days && (!previous || settings.retention_days < previous) &&
-    !window.confirm(t("record.shorten", { days: settings.retention_days }))) return;
   return settingsAction(form, async () => {
     await invoke("set_recording_settings", { settings });
     await loadRecordingSettings();
@@ -147,29 +142,10 @@ function editCategory(session) {
     };
     guarded(async () => {
       await invoke("set_category_override", { change });
-      await Promise.all([render(), renderWeek(), renderComparison(), renderCategoryRules()]);
+      await Promise.all([render(), renderWeek(), renderComparison()]);
     });
   };
   dialog.showModal();
-}
-
-async function renderCategoryRules() {
-  const rules = await invoke("category_rules");
-  const target = $("categoryRules");
-  target.replaceChildren();
-  if (!rules.length) target.append(note(t("category.empty")));
-  for (const rule of rules) {
-    const row = el("div", "setting-row");
-    const label = [appName(rule.app), rule.title].filter(Boolean).join(" — ");
-    const remove = el("button", "small danger", t("category.remove"));
-    remove.type = "button";
-    remove.onclick = () => guarded(async () => {
-      await invoke("set_category_override", { change: { ...rule, category: null } });
-      await Promise.all([render(), renderWeek(), renderComparison(), renderCategoryRules()]);
-    });
-    row.append(el("span", "", `${label} → ${categoryName(rule.category)}`), remove);
-    target.append(row);
-  }
 }
 
 let comparisonRequest = 0;

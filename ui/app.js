@@ -106,67 +106,6 @@ function renderRhythm(r, awaySecs) {
   return parts.join(" · ");
 }
 
-function loadRange(r) {
-  return t("load.range", { min: pct(r.min), max: pct(r.max), time: clock(r.max_ts) });
-}
-
-function renderLoad(load) {
-  cards($("load"), load ? [
-    [t("load.cpu"), t("load.avg", { v: pct(load.cpu.avg) }), loadRange(load.cpu)],
-    [t("load.mem"), t("load.avg", { v: pct(load.mem.avg) }), loadRange(load.mem)],
-  ] : [], t("load.empty"));
-
-  const chart = $("loadHours");
-  chart.replaceChildren();
-  if (!load?.by_hour) return;
-  const max = Math.max(...load.by_hour.map((h) => h.cpu), 1);
-  for (const h of load.by_hour) {
-    const col = el("div", "col");
-    col.style.height = `${(h.cpu / max) * 100}%`;
-    col.title = `${String(h.hour).padStart(2, "0")}:00 — CPU ${pct(h.cpu)}, RAM ${pct(h.mem)}`;
-    chart.append(col);
-  }
-}
-
-
-function renderNet(net) {
-  cards($("net"), net ? [
-    [t("net.rx"), bytes(net.rx_total), t("net.rx_sub")],
-    [t("net.tx"), bytes(net.tx_total), t("net.tx_sub")],
-    [t("net.peak"), net.peak_hour === null ? "—" : `${String(net.peak_hour).padStart(2, "0")}:00`, t("net.peak_sub")],
-  ] : [], t("common.nodata"));
-
-  const chart = $("hours");
-  chart.replaceChildren();
-  if (!net) return;
-  const max = Math.max(...net.by_hour.map((h) => h.rx + h.tx), 1);
-  for (const h of net.by_hour) {
-    const col = el("div", "col");
-    col.style.height = `${((h.rx + h.tx) / max) * 100}%`;
-    col.title = `${String(h.hour).padStart(2, "0")}:00 — ↓ ${bytes(h.rx)}, ↑ ${bytes(h.tx)}`;
-    chart.append(col);
-  }
-}
-
-function renderHealth(h) {
-  const rows = [];
-  if (h) {
-    rows.push(t("health.uptime", { v: duration(h.uptime_secs) }));
-    if (h.disk_free_start !== null && h.disk_free_end !== null) {
-      const diff = h.disk_free_end - h.disk_free_start;
-      rows.push(t("health.disk", {
-        free: h.disk_free_end.toFixed(1),
-        diff: `${diff >= 0 ? "+" : ""}${diff.toFixed(1)}`,
-        gb: t("unit.gb"),
-      }));
-    }
-    if (h.battery_min !== null && h.battery_min < 100) rows.push(t("health.battery_min", { v: h.battery_min }));
-    if (h.on_battery_secs > 0) rows.push(t("health.on_battery", { v: duration(h.on_battery_secs) }));
-    if (h.temp_max !== null) rows.push(t("health.temp", { v: Math.round(h.temp_max) }));
-  }
-  list($("health"), rows, t("common.nodata"));
-}
-
 const HISTORY_LIMIT = 300;
 let timelineData = [];
 let historyBlocks = [];
@@ -207,10 +146,6 @@ function setView(view) {
   if (syncInfo) updateDeviceControls();
   if (previousScope !== currentDeviceScope()) guarded(render);
   if (view === "settings") guarded(refreshDatabaseUsage);
-  if (view === "system") {
-    guarded(refreshLiveSystem);
-    if (!junkCategories.length) renderJunkList();
-  }
 }
 
 function selectRange(range) {
@@ -396,18 +331,6 @@ async function render() {
 
   list($("focus"), s.focus_blocks.map((b) => `${appName(b.app)}: ${clock(b.start)}–${clock(b.end)} (${duration(b.end - b.start)})`),
     t("focus.empty"));
-
-  renderLoad(s.load);
-  renderNet(s.net);
-  list($("procs"), s.procs.map((p) => t("proc.line", {
-    name: p.name,
-    cpu: pct(p.max_cpu),
-    cpu_time: clock(p.max_cpu_ts),
-    mem: p.max_mem_mb,
-    mb: t("unit.mb"),
-    mem_time: clock(p.max_mem_ts),
-  })), t("common.nodata"));
-  renderHealth(s.health);
 }
 
 async function refreshStatus() {
@@ -610,7 +533,7 @@ async function guarded(task) {
     box.hidden = true;
   } catch (e) {
     box.hidden = false;
-    box.textContent = t("err.load", { err: typeof e === "string" ? e : JSON.stringify(e) });
+    box.textContent = t("err.load", { err: typeof e === "string" ? e : (e?.message || JSON.stringify(e)) });
   }
 }
 
@@ -656,53 +579,13 @@ $("lang").onchange = async (e) => {
   await guarded(render);
   await guarded(renderWeek);
   await guarded(refreshStatus);
-  await Promise.all([renderComparison(), guarded(renderCategoryRules)]);
+  await renderComparison();
 };
-
-const TOGGLEABLE_SECTIONS = [
-  ["focus", "sec.focus"],
-  ["sites", "sec.sites"],
-  ["goals", "sec.goals"],
-  ["comparison", "compare.title"],
-  ["live_procs", "system.live_procs"],
-  ["junk", "system.junk_title"],
-];
-
-function applyHiddenSections(hiddenSet) {
-  for (const [id] of TOGGLEABLE_SECTIONS) {
-    const elSection = document.querySelector(`[data-section="${id}"]`);
-    if (elSection) elSection.classList.toggle("section-hidden", hiddenSet.has(id));
-  }
-}
-
-function initSectionToggles() {
-  let saved = [];
-  try { saved = JSON.parse(localStorage.getItem("hiddenSections") || "[]"); } catch {}
-  const hiddenSet = new Set(Array.isArray(saved) ? saved : []);
-  applyHiddenSections(hiddenSet);
-  $("sectionToggles").replaceChildren(...TOGGLEABLE_SECTIONS.map(([id, key]) => {
-    const row = el("label", "section-toggle");
-    const check = el("input");
-    check.type = "checkbox";
-    check.checked = !hiddenSet.has(id);
-    check.onchange = () => {
-      if (check.checked) hiddenSet.delete(id);
-      else hiddenSet.add(id);
-      localStorage.setItem("hiddenSections", JSON.stringify([...hiddenSet]));
-      applyHiddenSections(hiddenSet);
-    };
-    const label = el("span", "", t(key));
-    label.dataset.i18n = key;
-    row.append(check, label);
-    return row;
-  }));
-}
 
 async function start() {
   await I18N.init();
   fillLanguageControls();
   initExtraControls();
-  initSectionToggles();
   initSyncControls();
   const breakSelect = $("breakMinutes");
   breakSelect.value = localStorage.getItem("breakMinutes") || "0";
@@ -715,11 +598,6 @@ async function start() {
     breakDismissedAt = Math.floor(Date.now() / 1000);
     $("breakReminder").hidden = true;
   };
-  $("procSearch").oninput = renderLiveProcList;
-  $("procSort").onchange = renderLiveProcList;
-  $("procRefresh").onclick = () => guarded(refreshLiveSystem);
-  $("scanJunk").onclick = () => guarded(runJunkScan);
-  $("cleanJunk").onclick = () => guarded(runJunkClean);
   guarded(async () => {
     const open = await invoke("widget_open");
     if (!open && localStorage.getItem("widgetEnabled") === "1") {
@@ -737,11 +615,6 @@ async function start() {
   window.__TAURI__?.event?.listen("widget-state", (e) => {
     $("widgetToggle").checked = Boolean(e.payload);
   });
-  setInterval(() => {
-    if (activeView === "system" && !document.hidden) {
-      guarded(refreshLiveSystem);
-    }
-  }, 3000);
   void initAppUpdates();
   setTab("windows");
   await guarded(async () => { $("autostart").checked = await invoke("get_autostart"); });
@@ -755,7 +628,7 @@ async function start() {
   await guarded(renderWeek);
   await guarded(refreshStatus);
   await guarded(refreshSync);
-  void Promise.all([guarded(loadRecordingSettings), guarded(renderCategoryRules), renderComparison()]);
+  void Promise.all([guarded(loadRecordingSettings), renderComparison()]);
 }
 
 start();
@@ -788,7 +661,7 @@ window.addEventListener("keydown", (e) => {
   }
   const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
   if (e.ctrlKey && !e.altKey && !e.shiftKey) {
-    const viewByNum = { "1": "day", "2": "history", "3": "system", "4": "settings" };
+    const viewByNum = { "1": "day", "2": "history", "3": "settings" };
     if (viewByNum[e.key]) {
       e.preventDefault();
       setView(viewByNum[e.key]);

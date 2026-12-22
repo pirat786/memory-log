@@ -88,6 +88,18 @@ fn layout_span(text: &str) -> Option<&str> {
     accepted
 }
 
+fn layout_prefix_before_russian(prefix: &str) -> Option<&str> {
+    if let Some(span) = layout_span(prefix) {
+        return Some(span);
+    }
+    let token = prefix.split_whitespace().next_back()?;
+    if prefix.ends_with(token) && token.len() >= 2 && is_en_ru_layout_word(token) {
+        Some(&prefix[prefix.len() - token.len()..])
+    } else {
+        None
+    }
+}
+
 pub(super) fn suffix(context: &str) -> Option<&str> {
     let base = context.trim_end_matches(SPACES);
     let trimmed = if base
@@ -118,7 +130,7 @@ fn russian_token(token: &str) -> bool {
 pub(super) fn automatic_suffix(context: &str, cropped: bool) -> Option<&str> {
     let mut end = context.trim_end_matches(SPACES).len();
     let mut start = end;
-    for _ in 0..8 {
+    for _ in 0..12 {
         let Some(token) = context[..end].split_whitespace().next_back() else {
             break;
         };
@@ -133,7 +145,7 @@ pub(super) fn automatic_suffix(context: &str, cropped: bool) -> Option<&str> {
     }
     if start < context.trim_end_matches(SPACES).len() {
         let prefix = context[..start].trim_end_matches(SPACES);
-        if let Some(span) = layout_span(prefix) {
+        if let Some(span) = layout_prefix_before_russian(prefix) {
             if !cropped || span.len() < prefix.len() {
                 start = prefix.len() - span.len();
             }
@@ -202,6 +214,7 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
         noisy |= fixed.is_some();
         parts.push((token, &part[token.len()..], fixed));
     }
+    let mut resolved: Vec<(String, &str, bool)> = Vec::with_capacity(parts.len());
     for (token, space, fixed) in parts {
         let mut value = fixed;
         if cfg.spelling && noisy && value.is_none() && !space.is_empty() {
@@ -216,7 +229,80 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
                 }
             }
         }
-        output.push_str(value.as_deref().unwrap_or(token));
+        let unresolved = value.is_none();
+        resolved.push((value.unwrap_or_else(|| token.to_owned()), space, unresolved));
+    }
+    if cfg.spelling && resolved.len() >= 2 {
+        let mut clean_words: Vec<String> = resolved
+            .iter()
+            .map(|(w, _, _)| {
+                w.trim_end_matches(['.', '!', '?', ',', ':', ';'])
+                    .to_lowercase()
+            })
+            .collect();
+        for i in 0..resolved.len() {
+            if !resolved[i].2 {
+                continue;
+            }
+            let stem_len = resolved[i]
+                .0
+                .trim_end_matches(['.', '!', '?', ',', ':', ';'])
+                .len();
+            let (stem, punct) = resolved[i].0.split_at(stem_len);
+            let lower = stem.to_lowercase();
+            if stem != lower && stem != title(stem) {
+                continue;
+            }
+            let cands = super::russian::ambiguous_candidates(&lower);
+            if cands.len() < 2 {
+                continue;
+            }
+            let cand_words: Vec<&str> = cands.iter().map(|&(w, _)| w).collect();
+            let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
+            let Some(mlm_scores) = super::neural::score_candidates(&word_refs, i, &cand_words)
+            else {
+                continue;
+            };
+            let mut best = (0usize, f32::NEG_INFINITY);
+            let mut second = f32::NEG_INFINITY;
+            for (idx, (&(_, freq), &mlm)) in cands.iter().zip(mlm_scores.iter()).enumerate() {
+                let score = mlm + 0.015 * (freq as f32);
+                if score > best.1 {
+                    second = best.1;
+                    best = (idx, score);
+                } else if score > second {
+                    second = score;
+                }
+            }
+            if best.1 - second >= 1.0 {
+                let chosen = cands[best.0].0;
+                let mut replaced = if lower == stem {
+                    chosen.to_owned()
+                } else {
+                    title(chosen)
+                };
+                replaced.push_str(punct);
+                resolved[i].0 = replaced;
+                clean_words[i] = chosen.to_owned();
+            }
+        }
+        if resolved.len() >= 4 {
+            let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
+            let commas = super::neural::comma_positions(&word_refs, 0.95);
+            for (i, put_comma) in commas.into_iter().enumerate() {
+                if put_comma
+                    && !resolved[i].1.is_empty()
+                    && !resolved[i]
+                        .0
+                        .ends_with([',', '.', '!', '?', ':', ';', '-'])
+                {
+                    resolved[i].0.push(',');
+                }
+            }
+        }
+    }
+    for (word, space, _) in resolved {
+        output.push_str(&word);
         output.push_str(space);
     }
     (output != text).then_some(Suggestion {
@@ -333,7 +419,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
             let tail = &word[index..];
             if prefix.is_empty()
                 || prefix.len() == index
-                || layout_span(prefix)? != prefix
+                || layout_prefix_before_russian(prefix)? != prefix
                 || !tail.split_whitespace().all(russian_token)
                 || word.chars().any(|c| c.is_whitespace() && !SPACES.contains(&c))
             {
@@ -574,5 +660,32 @@ mod tests {
         assert!(suggest(&cfg, "првиет").is_none());
         cfg.caps = false;
         assert!(suggest(&cfg, "пРИВЕТ").is_none());
+    }
+
+    #[test]
+    fn contextual_ai_disambiguation_and_commas() {
+        let cfg = Settings::default();
+        for (src, dst) in [
+            ("он назвад цену", "он назвал цену"),
+            ("сделал шаг назвад", "сделал шаг назад"),
+            ("он пивет код на ноутбуке", "он пишет код на ноутбуке"),
+            (
+                "Когда перемещаешь блоки то они меняются местами",
+                "Когда перемещаешь блоки, то они меняются местами",
+            ),
+        ] {
+            assert_eq!(suggest(&cfg, src).map(|s| s.text), Some(dst.to_string()), "{src}");
+        }
+        assert_eq!(suggest(&cfg, "rfr дела").map(|s| s.text), Some("как дела".to_string()));
+        assert_eq!(
+            suggest(&cfg, "пропускаектся").map(|s| s.text),
+            Some("пропускается".to_string())
+        );
+        let burst = "rfr дела и что будем делать дальше иногда пропускаектся слова";
+        let tail = automatic_suffix(burst, false).unwrap();
+        assert_eq!(tail, burst);
+        let fixed = suggest(&cfg, tail).unwrap().text;
+        assert!(fixed.starts_with("как дела"), "{fixed}");
+        assert!(fixed.contains("пропускается"), "{fixed}");
     }
 }

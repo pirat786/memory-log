@@ -21,7 +21,7 @@ ml-storage = { path = "crates/ml-storage" }
 ml-collector = { path = "crates/ml-collector" }
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true

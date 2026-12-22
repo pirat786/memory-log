@@ -10,6 +10,7 @@ mod desktop;
 pub(crate) mod model;
 #[cfg(windows)]
 mod native_edit;
+mod neural;
 mod russian;
 #[cfg(windows)]
 mod watch;

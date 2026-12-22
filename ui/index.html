@@ -18,9 +18,6 @@
         <button type="button" data-view="history" aria-controls="historyView">
           <span class="nav-icon icon-history" aria-hidden="true"></span><span data-i18n="view.history"></span>
         </button>
-        <button type="button" data-view="system" aria-controls="systemView">
-          <span class="nav-icon icon-system" aria-hidden="true"></span><span data-i18n="view.system"></span>
-        </button>
         <button type="button" data-view="settings" aria-controls="settingsView">
           <span class="nav-icon icon-settings" aria-hidden="true"></span><span data-i18n="view.settings"></span>
         </button>
@@ -170,69 +167,6 @@
         </section>
       </div>
 
-      <div id="systemView" class="view" aria-labelledby="pageTitle" hidden>
-        <div class="system-grid">
-          <section class="wide" aria-labelledby="sysSpecsTitle">
-            <div class="card-heading">
-              <h2 id="sysSpecsTitle" data-i18n="system.specs"></h2>
-              <span id="sysLiveClock" class="muted small-text"></span>
-            </div>
-            <div id="sysSpecs" class="cards"></div>
-            <div id="sysDisks" class="bars sys-disks"></div>
-          </section>
-          <section>
-            <h2 data-i18n="sec.load"></h2>
-            <div id="load" class="cards"></div>
-            <div id="loadHours" class="chart"></div>
-          </section>
-          <section class="wide">
-            <h2 data-i18n="sec.net"></h2>
-            <div id="net" class="cards"></div>
-            <div id="hours" class="chart"></div>
-            <div class="muted small-text" data-i18n="net.note"></div>
-          </section>
-          <section class="wide">
-            <h2 data-i18n="sec.procs"></h2>
-            <div id="procs"></div>
-          </section>
-          <section class="wide" data-section="live_procs" aria-labelledby="liveProcsTitle">
-            <div class="card-heading">
-              <h2 id="liveProcsTitle" data-i18n="system.live_procs"></h2>
-              <div class="live-proc-controls">
-                <input id="procSearch" type="search" autocomplete="off" data-i18n-label="system.proc_search">
-                <select id="procSort" data-i18n-label="system.proc_sort">
-                  <option value="cpu" data-i18n="system.sort_cpu"></option>
-                  <option value="mem" data-i18n="system.sort_mem"></option>
-                </select>
-                <button id="procRefresh" class="small" type="button" data-i18n="system.refresh"></button>
-              </div>
-            </div>
-            <div id="liveProcMsg" class="muted small-text"></div>
-            <div id="liveProcs" class="live-procs"></div>
-          </section>
-          <section>
-            <h2 data-i18n="sec.health"></h2>
-            <div id="health"></div>
-          </section>
-          <section class="wide" data-section="junk" aria-labelledby="junkTitle">
-            <div class="card-heading">
-              <h2 id="junkTitle" data-i18n="system.junk_title"></h2>
-              <div class="live-proc-controls">
-                <select id="junkAge" data-i18n-label="system.junk_age">
-                  <option value="24" data-i18n="system.junk_age_24"></option>
-                  <option value="1" data-i18n="system.junk_age_1"></option>
-                  <option value="0" data-i18n="system.junk_age_0"></option>
-                </select>
-                <button id="scanJunk" class="small" type="button" data-i18n="system.junk_scan"></button>
-                <button id="cleanJunk" class="small danger" type="button" data-i18n="system.junk_clean" hidden></button>
-              </div>
-            </div>
-            <div id="junkMsg" class="muted small-text"></div>
-            <div id="junkList"></div>
-          </section>
-        </div>
-      </div>
-
       <div id="settingsView" class="view" aria-labelledby="pageTitle" hidden>
         <div id="toolMsg" class="settings-feedback muted" role="status"></div>
         <section class="settings-card" aria-labelledby="generalTitle">
@@ -290,15 +224,6 @@
                 <span data-i18n="record.urls"></span>
                 <input id="recordUrls" type="checkbox">
               </label>
-              <div class="setting-row">
-                <label for="retentionDays" data-i18n="record.retention"></label>
-                <input id="retentionDays" type="number" min="0" max="3650" required>
-              </div>
-              <div class="recording-exclusions">
-                <label for="excludedApps" data-i18n="record.excluded"></label>
-                <textarea id="excludedApps" rows="3" maxlength="4096" aria-describedby="excludedHint"></textarea>
-                <div id="excludedHint" class="muted small-text" data-i18n="record.excluded_hint"></div>
-              </div>
               <button type="submit" data-i18n="common.save"></button>
             </fieldset>
           </form>
@@ -321,10 +246,6 @@
             <label><span data-i18n="record.through"></span><input id="deleteThrough" type="date" required></label>
             <button type="submit" class="danger" data-i18n="record.delete"></button>
           </form>
-        </section>
-        <section class="settings-card" aria-labelledby="categoryRulesTitle">
-          <h2 id="categoryRulesTitle" data-i18n="category.rules"></h2>
-          <div id="categoryRules"></div>
         </section>
         <section class="settings-card" aria-labelledby="syncTitle">
           <h2 id="syncTitle" tabindex="-1" data-i18n="sync.title"></h2>
@@ -351,11 +272,6 @@
             </fieldset>
           </form>
           <div id="syncDevices" class="sync-devices"></div>
-        </section>
-        <section class="settings-card" aria-labelledby="sectionsTitle">
-          <h2 id="sectionsTitle" data-i18n="settings.sections"></h2>
-          <p class="muted small-text" data-i18n="settings.sections_note"></p>
-          <div id="sectionToggles" class="section-toggles"></div>
         </section>
         <details id="dataLicenses" class="muted small-text">
           <summary data-i18n="settings.licenses"></summary>
@@ -439,7 +355,6 @@
   <script src="controls.js"></script>
   <script src="sync.js"></script>
   <script src="updater.js"></script>
-  <script src="system.js"></script>
   <script src="history.js"></script>
   <script src="typing.js"></script>
   <script src="app.js"></script>
