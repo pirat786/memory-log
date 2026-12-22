@@ -260,97 +260,129 @@ pub(super) fn best(word: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+fn damerau_levenshtein(a: &[char], b: &[char]) -> usize {
+    let (n, m) = (a.len(), b.len());
+    if n.abs_diff(m) > 2 {
+        return 3;
+    }
+    let mut dp = [[0usize; 34]; 34];
+    for i in 0..=n {
+        dp[i][0] = i;
+    }
+    for j in 0..=m {
+        dp[0][j] = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = v;
+        }
+    }
+    dp[n][m]
+}
+
+static SYMSPELL: LazyLock<HashMap<String, Vec<&'static str>>> = LazyLock::new(|| {
+    let mut entries: Vec<(u32, &'static str)> = DICTIONARY
+        .iter()
+        .filter(|(&w, &freq)| freq >= 300 && (6..=18).contains(&w.chars().count()))
+        .map(|(&w, &freq)| (freq, w))
+        .collect();
+    entries.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+
+    let mut index: HashMap<String, Vec<&'static str>> = HashMap::with_capacity(entries.len() * 12);
+    let mut buf = String::with_capacity(40);
+    let mut chars = Vec::with_capacity(20);
+    let mut push_del = |key: &str, word: &'static str| {
+        if let Some(bucket) = index.get_mut(key) {
+            if bucket.len() < 4 && !bucket.contains(&word) {
+                bucket.push(word);
+            }
+        } else {
+            index.insert(key.to_owned(), vec![word]);
+        }
+    };
+
+    for (_, word) in entries {
+        chars.clear();
+        chars.extend(word.chars());
+        for i in 0..chars.len() {
+            buf.clear();
+            buf.extend(&chars[..i]);
+            buf.extend(&chars[i + 1..]);
+            push_del(&buf, word);
+            for j in (i + 1)..chars.len() {
+                buf.clear();
+                buf.extend(&chars[..i]);
+                buf.extend(&chars[i + 1..j]);
+                buf.extend(&chars[j + 1..]);
+                push_del(&buf, word);
+            }
+        }
+    }
+    index
+});
+
 fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
     if !(7..=24).contains(&chars.len()) {
         return None;
     }
-    let mut intermediates: Vec<(String, u32)> = Vec::new();
-    let mut buf = String::with_capacity(chars.len() * 2 + 2);
-    for i in 0..chars.len() {
-        let repeated = i > 0 && chars[i - 1] == chars[i];
-        let adjacent_del = (i > 0 && is_adjacent(chars[i], chars[i - 1]))
-            || (i + 1 < chars.len() && is_adjacent(chars[i], chars[i + 1]));
-        if repeated || adjacent_del {
-            buf.clear();
-            buf.extend(&chars[..i]);
-            buf.extend(&chars[i + 1..]);
-            intermediates.push((buf.clone(), if repeated { 40 } else { 20 }));
-        }
-        if i + 1 < chars.len() && chars[i] != chars[i + 1] {
-            buf.clear();
-            buf.extend(&chars[..i]);
-            buf.push(chars[i + 1]);
-            buf.push(chars[i]);
-            buf.extend(&chars[i + 2..]);
-            intermediates.push((buf.clone(), 40));
-        }
-        for letter in ('а'..='я').chain(['ё']) {
-            if is_orthographic_pair(chars[i], letter) {
-                buf.clear();
-                buf.extend(&chars[..i]);
-                buf.push(letter);
-                buf.extend(&chars[i + 1..]);
-                intermediates.push((buf.clone(), 30));
-            }
-        }
-        if chars[i] == 'т' && i + 1 < chars.len() && chars[i + 1] == 'с' {
-            buf.clear();
-            buf.extend(&chars[..=i]);
-            buf.push('ь');
-            buf.extend(&chars[i + 1..]);
-            intermediates.push((buf.clone(), 35));
-        }
-    }
-
+    let mut seen = std::collections::HashSet::with_capacity(32);
     let mut best: Option<&'static str> = None;
     let mut highest = 0u32;
     let mut second = 0u32;
-    let mut test = |candidate: &str, bonus: u32| {
-        let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate) else {
+    let mut del = String::with_capacity(chars.len() * 2);
+    let mut entry_chars = Vec::with_capacity(20);
+
+    let mut check_bucket = |key: &str| {
+        let Some(bucket) = SYMSPELL.get(key) else {
             return;
         };
-        let score = freq + bonus;
-        if score > highest {
-            if best != Some(entry) {
-                second = highest;
+        for &entry in bucket {
+            if !seen.insert(entry) {
+                continue;
             }
-            highest = score;
-            best = Some(entry);
-        } else if best != Some(entry) {
-            second = second.max(score);
+            entry_chars.clear();
+            entry_chars.extend(entry.chars());
+            if damerau_levenshtein(chars, &entry_chars) != 2 {
+                continue;
+            }
+            let freq = DICTIONARY[entry];
+            let near = chars
+                .iter()
+                .zip(entry_chars.iter())
+                .filter(|(&a, &b)| a != b && (is_adjacent(a, b) || is_orthographic_pair(a, b)))
+                .count()
+                > 0;
+            let score = freq + if near { 40 } else { 0 };
+            if score > highest {
+                if best != Some(entry) {
+                    second = highest;
+                }
+                highest = score;
+                best = Some(entry);
+            } else if best != Some(entry) {
+                second = second.max(score);
+            }
         }
     };
 
-    for (inter, base_bonus) in intermediates {
-        let ic: Vec<_> = inter.chars().collect();
-        for i in 0..=ic.len() {
-            buf.clear();
-            buf.extend(&ic[..i]);
-            let start = buf.len();
-            if i + 1 < ic.len() {
-                buf.push(ic[i + 1]);
-                buf.push(ic[i]);
-                buf.extend(&ic[i + 2..]);
-                test(&buf, base_bonus + 40);
-                buf.truncate(start);
-            }
-            if i < ic.len() {
-                buf.extend(&ic[i + 1..]);
-                test(&buf, base_bonus + 15);
-                buf.truncate(start);
-            }
-            for letter in ('а'..='я').chain(['ё']) {
-                buf.push(letter);
-                buf.extend(&ic[i..]);
-                test(&buf, base_bonus);
-                buf.truncate(start);
-                if i < ic.len() && (is_adjacent(ic[i], letter) || is_orthographic_pair(ic[i], letter)) {
-                    buf.push(letter);
-                    buf.extend(&ic[i + 1..]);
-                    test(&buf, base_bonus + 30);
-                    buf.truncate(start);
-                }
-            }
+    for i in 0..chars.len() {
+        del.clear();
+        del.extend(&chars[..i]);
+        del.extend(&chars[i + 1..]);
+        check_bucket(&del);
+        for j in (i + 1)..chars.len() {
+            del.clear();
+            del.extend(&chars[..i]);
+            del.extend(&chars[i + 1..j]);
+            del.extend(&chars[j + 1..]);
+            check_bucket(&del);
         }
     }
 
@@ -358,7 +390,10 @@ fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
     let freq = DICTIONARY[entry];
     let first = entry.chars().next()?;
     let starts_ok = first == chars[0] || is_orthographic_pair(first, chars[0]);
-    (starts_ok && freq >= 380 && (second == 0 || highest >= second + 200)).then_some(entry)
+    (starts_ok
+        && (freq >= 350 || (freq >= 300 && second == 0))
+        && (second == 0 || highest >= second + 180))
+        .then_some(entry)
 }
 
 // The offline trainer uses the same candidates and features as the desktop app.
@@ -536,6 +571,9 @@ mod tests {
             ("пожалусто", "пожалуйста"),
             ("пажалуста", "пожалуйста"),
             ("сиводня", "сегодня"),
+            ("услджкнить", "усложнить"),
+            ("препиняиния", "препинания"),
+            ("запусить", "запустить"),
         ] {
             assert_eq!(best(src).map(|p| p.0), Some(dst), "{src}");
         }

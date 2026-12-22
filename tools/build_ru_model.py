@@ -3,6 +3,7 @@
 # dependencies = ["wordfreq==3.1.1", "pymorphy3==2.0.6", "pymorphy3-dicts-ru==2.4.417150.4580142", "zstandard>=0.23"]
 # ///
 """Run with uv run tools/build_ru_model.py. No user text is used."""
+import io
 import math
 import re
 import struct
@@ -20,7 +21,8 @@ VERSION = 1
 def decode_existing(path: Path) -> tuple[bytes, bytes]:
     if not path.exists():
         return b"", bytes(432)
-    raw = zstandard.ZstdDecompressor().decompress(path.read_bytes())
+    with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(path.read_bytes())) as reader:
+        raw = reader.read()
     if len(raw) < 5 or raw[:4] != MAGIC or raw[4] != VERSION:
         return b"", bytes(432)
     offset = 5

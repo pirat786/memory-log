@@ -9,7 +9,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetLastInpu
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static LISTENER: Mutex<Option<u32>> = Mutex::new(None);
-const QUIET: Duration = Duration::from_millis(300);
+const QUIET: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
 enum Change {
@@ -287,7 +287,7 @@ fn worker(state: Arc<AppState>, events: mpsc::Receiver<Change>, tx: Sender) {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                poll = Instant::now() + Duration::from_millis(75);
+                poll = Instant::now() + Duration::from_millis(40);
                 let current = input_time();
                 if current != last_input {
                     last_input = current;
