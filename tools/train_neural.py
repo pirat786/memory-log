@@ -406,7 +406,7 @@ def main() -> None:
         acc += w
         cum_weights.append(acc)
 
-    base_lr = 6e-4
+    base_lr = 3e-4 if args.resume else 6e-4
     optimizer = torch.optim.AdamW(model.parameters(), lr=base_lr, weight_decay=0.01)
     criterion = nn.CrossEntropyLoss(ignore_index=PAD)
     rng = random.Random(42)
