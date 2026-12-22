@@ -14,18 +14,26 @@ for your personal devices.
   Activity counting stops after 5 minutes of idle time by default, on Windows lock, or on recording pause.
   Change the idle threshold in Settings.
 - **History**: repeated visits to a window expand into a list. Change a visit's category or save a rule
-  for its title or app. Search results jump to the matching session, and the date opens a calendar
-  that marks days with records.
-- **Clipboard history**: text you copied, with the program it came from. Each text is stored once.
+  for its title or app. Browser visits capture the active page URL (with sensitive query parameters
+  stripped) and link directly to it. Search results jump to the matching session, and the date opens
+  a calendar that marks days with records.
+- **Clipboard history**: text and images (`PrintScreen`, `Win+Shift+S`, copied images) you copied,
+  with the program they came from. Identical entries are stored once.
   Browse it with **Ctrl+Alt+↑ / ↓** from anywhere: a small popup appears at the bottom right and the
   selected item is put into the clipboard, so you just press Ctrl+V. Copies from password managers and
   password-like text are never recorded; any entry can be deleted, or the whole history cleared.
+- **Floating widget (Ctrl+Alt+Space)**: quick side-edge archiver supporting drag-and-drop queue,
+  file picker, creation of ZIP and Ultra (`.tar.zst`) archives, extraction of ZIP, 7z, RAR, `.tar`,
+  `.tar.gz`, `.gz`, and `.tar.zst`, optional delete-after-archive, cancellation, free-space check,
+  and Explorer lock watching.
+- **Desktop pet**: optional animated cat sprite with gravity physics, drag-and-drop, petting,
+  toys, and context reactions.
 - **"Remember this"**: bookmark the current moment with an optional note.
-- **System tab**: CPU and memory load, network traffic by hour, heaviest programs, disk, battery.
 - **Week comparison**: time by category and app, goal progress, and a weekday working-hours filter.
 - **Recording settings**: turn off clipboard capture, exclude apps, set a retention limit,
   and delete records for a date range. Light, dark, and Windows themes are available.
-- **Tray app**: closing the window keeps recording; with the window closed only one small process runs.
+- **Tray app & updates**: closing the window keeps recording; with the window closed only one small
+  process runs. Release builds with the `updater` feature support signed in-app updates.
 - **Languages**: English and Russian, chosen automatically from Windows and switchable in the app.
   Adding a language takes one file, see [ui/i18n/README.md](ui/i18n/README.md).
 - Export a day to CSV, "forget the last 10 minutes", start with Windows.
@@ -37,19 +45,40 @@ After a short typing pause, obvious layout errors and typos are corrected locall
 Ctrl+Alt+R acts on a selection or the last word. Requires Edit, RichEdit or a compatible
 Windows UI Automation text field. Password fields and excluded apps are skipped.
 
-Spelling correction uses the Russian subset of [wordfreq](https://github.com/rspeer/wordfreq)
-and ranks candidates by word frequency and edit type. A separate list protects English words
-from accidental layout conversion. Windows language packs provide additional suggestions. After a pause, the app checks up to eight Russian
-words within the last 64 characters. Hyphenated forms are checked against [OpenCorpora](https://opencorpora.org/).
-See [sources and licenses](app/keyboard-model/NOTICE).
+Spelling correction combines a unified Russian model (`app/keyboard-model/ru_model.mlm`, built
+from [wordfreq](https://github.com/rspeer/wordfreq) and [OpenCorpora](https://opencorpora.org/)),
+an OpenCorpora morphology index (`ru_morph.zst`), a 36-feature reranker (`ru_pairs.json`), and a
+pure-Rust INT8 contextual model (`crates/ml-neural`, compressed `ru_neural.mln`). A separate list
+protects English words from accidental layout conversion. Windows language packs provide additional
+suggestions. After a pause, the app checks up to eight Russian words within an adaptive
+sentence-bounded window (up to 64 characters). All components run offline and are embedded in the
+executable; the app does not train on user input.
 
-### Testing autocorrection on Windows
+### Testing Russian autocorrection
 
-Run `./tools/train_typing.ps1` in PowerShell. The trainer generates synthetic errors and
-calibrates additional corrections on dictionary words, with a separate holdout split.
-Tests type into a private Windows Edit control without using user input. Failed checks
-restore the previous model. The same data reproduces the same result. Rebuild the desktop
-app to embed new weights.
+Run `./tools/train_typing.ps1` in PowerShell to run synthetic error calibration and isolated
+Windows Edit input tests. Failed checks restore the previous model. Rebuild the desktop app to
+embed updated weights.
+
+To evaluate contextual reranking offline (requires Python 3.10+, NumPy, and fetched Cargo deps):
+
+```powershell
+python tools/train_pairs.py --compare
+```
+
+The script downloads pinned versions of
+[SAGE](https://huggingface.co/datasets/ai-forever/spellcheck_benchmark) and
+[Spell Correction RU](https://huggingface.co/datasets/melsmm/spell-correction-ru), verifies
+SHA-256 checksums, and compares dictionary + RuBERT results before and after enabling the
+36-feature reranker across MultidomainGold, RUSpellRU, GitHubTypoCorpusRu, and held-out Russian GEC
+documents. Results are saved to `tools/checkpoints/spell-pairs/comparison.json`. Running without
+`--compare` trains a candidate model without modifying embedded weights.
+
+To rebuild the OpenCorpora morphology index:
+
+```powershell
+uv run tools/build_morph_index.py
+```
 
 ## Download
 
@@ -69,7 +98,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it works (in Russian).
 ## Google Drive sync
 
 Sync is off by default. PCs linked to the same account can read each other's synced window history,
-bookmarks, and category rules. Clipboard history and system metrics stay on the source PC. Files
+bookmarks, and category rules. Clipboard history stays on the source PC. Files
 are transferred over HTTPS without additional file encryption by Memory Log.
 
 On each PC, click **Connect Google** and sign in to the same Google account. The device name
@@ -118,10 +147,14 @@ The widget's Ultra (`.tar.zst`) compression level transparently encodes PNG and 
 ## Project layout
 
 ```
-app/           Tauri shell: window, tray, hotkeys, commands
-ui/            interface (plain HTML/CSS/JS) and translations in ui/i18n/
-crates/ml-core       pure logic: sessions, summary, categories, privacy
-crates/ml-storage    SQLite and migrations
-crates/ml-collector  Windows data sources: active window, clipboard, system load
-config/        category rules
+app/                 Tauri shell: window, tray, hotkeys, widget, pet, commands
+app/keyboard-model/  embedded Russian spelling, morphology, reranker, and neural weights
+ui/                  interface (plain HTML/CSS/JS), widget, pet, and translations in ui/i18n/
+crates/ml-core       pure logic: sessions, summary, categories, privacy, URL sanitizing
+crates/ml-storage    SQLite, migrations, and sync layer
+crates/ml-collector  Windows data sources: active window, URLs, clipboard, system load
+crates/ml-neural     pure-Rust INT8 RuBERT inference for contextual spelling
+config/              category rules
+docs/                architecture, publishing guide, privacy/terms pages
+tools/               offline model training, export, benchmarks, and JPEG XL helper scripts
 ```
