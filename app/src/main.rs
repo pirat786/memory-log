@@ -144,7 +144,6 @@ fn main() {
             commands::day_summary,
             commands::week_overview,
             commands::week_comparison,
-            commands::recorded_days,
             commands::calendar_heatmap,
             commands::recording_settings,
             commands::set_recording_settings,

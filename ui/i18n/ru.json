@@ -20,7 +20,6 @@
   "sync.now": "Синхронизировать сейчас",
   "sync.off": "Синхронизация выключена",
   "sync.pending": "Подключено. Ожидается первая синхронизация.",
-  "sync.working": "Идёт синхронизация…",
   "update.title": "Обновления Memory Log",
   "update.indicator": "Есть обновление",
   "update.check": "Проверить обновления",
@@ -45,7 +44,6 @@
   "sync.bad_client": "Google отклонил вход для этой сборки. Обратись к разработчику Memory Log.",
   "sync.code_rejected": "Google отклонил код входа. Начни вход через Google заново.",
   "sync.bad_label": "Имя ПК должно содержать от 1 до 64 символов.",
-  "sync.busy": "Синхронизация уже запущена. Повтори после её завершения.",
   "sync.timeout": "Ответ о входе от Google не пришёл. Попробуй подключиться снова.",
   "sync.network_timeout": "Google не ответил вовремя. Memory Log автоматически повторит синхронизацию.",
   "sync.sign_in_network_timeout": "Google не ответил вовремя при подключении. Нажми «Подключить Google», чтобы войти снова.",
@@ -292,7 +290,6 @@
   "downloads.empty": "За этот день ничего не скачано",
   "sec.apps": "Чаще всего",
   "sec.week": "Неделя",
-  "sec.tools": "Инструменты",
   "tools.export": "Экспорт CSV",
   "tools.forget": "Забыть последние 10 минут",
   "tools.autostart": "Запускать вместе с Windows",
@@ -364,7 +361,5 @@
   "widget.files.cancelled": "Отменено",
   "widget.files.reveal": "Папка",
   "widget.files.delete_after_zip": "Удалять оригинал после архива",
-  "widget.files.deleted_original": "оригинал удалён",
-  "widget.files.lock_free": "Файл не занят",
-  "widget.files.lock_kill": "Закрыть"
+  "widget.files.deleted_original": "оригинал удалён"
 }

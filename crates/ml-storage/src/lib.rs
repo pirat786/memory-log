@@ -827,7 +827,7 @@ mod tests {
             disk_free_gb: Some(50.0), battery_pct: Some(80), on_battery: Some(true), temp_c: None, uptime_s: 99,
         };
         let p = ProcSample { ts: 5, name: "chrome".into(), cpu_pct: 3.0, mem_mb: 500 };
-        st.insert_system(&s, &[p.clone()]).unwrap();
+        st.insert_system(&s, std::slice::from_ref(&p)).unwrap();
         assert_eq!(st.system_between(0, 10).unwrap(), vec![s]);
         assert_eq!(st.procs_between(0, 10).unwrap(), vec![p]);
         st.prune(10, 10).unwrap();

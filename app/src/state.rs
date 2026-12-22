@@ -439,28 +439,6 @@ impl AppState {
             .map_err(|e| e.to_string())
     }
 
-    pub fn recorded_days(&self, month: &str, device: Option<&str>) -> Result<Vec<String>, String> {
-        let mut date = parse_date(Some(month), &self.lang())?;
-        let month = date.month();
-        let st = self.storage.lock().map_err(|e| e.to_string())?;
-        let mut days = Vec::new();
-        while date.month() == month && date <= time::today() {
-            let (from, to) = time::day_bounds(date);
-            let has_records = match device {
-                Some("all") => st.has_records(from, to).and_then(|found| {
-                    if found { Ok(true) } else { st.has_peer_records(None, from, to) }
-                }),
-                Some(device) => st.has_peer_records(Some(device), from, to),
-                None => st.has_records(from, to),
-            };
-            if has_records.map_err(|e| e.to_string())? {
-                days.push(date.to_string());
-            }
-            date = date.checked_add_days(Days::new(1)).ok_or_else(|| "invalid calendar date".to_string())?;
-        }
-        Ok(days)
-    }
-
     pub fn calendar_heatmap(&self, month: &str, device: Option<&str>) -> Result<Vec<WeekDay>, String> {
         let mut date = parse_date(Some(month), &self.lang())?;
         let month_num = date.month();

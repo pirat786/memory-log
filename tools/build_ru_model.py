@@ -6,7 +6,6 @@
 import math
 import re
 from collections import defaultdict
-from importlib.metadata import distribution
 from pathlib import Path
 
 from pymorphy3 import MorphAnalyzer
@@ -45,12 +44,4 @@ for form in morph.dictionary.words.iterkeys():
     "\n".join(sorted(compounds)) + "\n", encoding="utf-8", newline="\n"
 )
 print(len(compounds), "compound forms")
-
-package = distribution("wordfreq")
-readme = package.metadata.get_payload().replace("\r\n", "\n")
-credits = readme[readme.index("## License"):]
-(out / "wordfreq-credits.txt").write_text(
-    package.read_text("LICENSE.txt").replace("\r\n", "\n") + "\n" + credits,
-    encoding="utf-8", newline="\n"
-)
 print(sum(map(len, bins.values())), "Russian forms")

@@ -29,10 +29,10 @@ fn range(values: impl Iterator<Item = (Timestamp, f32)>) -> Option<Range> {
     for (ts, v) in values {
         n += 1;
         sum += v as f64;
-        if min.map_or(true, |m| v < m.1) {
+        if min.is_none_or(|m| v < m.1) {
             min = Some((ts, v));
         }
-        if max.map_or(true, |m| v > m.1) {
+        if max.is_none_or(|m| v > m.1) {
             max = Some((ts, v));
         }
     }

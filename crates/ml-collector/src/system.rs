@@ -17,6 +17,12 @@ pub struct SystemCollector {
     last_net: Option<(u64, u64)>,
 }
 
+impl Default for SystemCollector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemCollector {
     pub fn new() -> Self {
         let mut sys = System::new();
@@ -179,6 +185,12 @@ pub struct LiveSystemProbe {
     os_name: String,
     host_name: String,
     cpu_brand: String,
+}
+
+impl Default for LiveSystemProbe {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LiveSystemProbe {

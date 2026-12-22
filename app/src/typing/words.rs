@@ -217,30 +217,29 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
     })
 }
 
+fn is_excluded(cfg: &Settings, word: &str) -> bool {
+    let lower = word.to_lowercase();
+    cfg.exceptions
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .any(|x| x.to_lowercase() == lower)
+}
+
 pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
     if word.is_empty() || word.len() > 256 {
         return None;
     }
-    if !word.contains(char::is_whitespace) && word.chars().count() >= 4 && is_en_ru_layout_word(word) {
-        let lower = word.to_lowercase();
-        let excluded = cfg
-            .exceptions
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .any(|x| x.to_lowercase() == lower);
-        if !excluded {
-            let (fixed, _) = fix_keyboard_layout_with_target(word);
-            let fixed_lower = fixed.to_lowercase();
-            if !cfg
-                .exceptions
-                .split(|c: char| c.is_whitespace() || c == ',')
-                .any(|x| x.to_lowercase() == fixed_lower)
-            {
-                return Some(Suggestion {
-                    text: fixed,
-                    language: Some(true),
-                    automatic: true,
-                });
-            }
+    if !word.contains(char::is_whitespace)
+        && word.chars().count() >= 4
+        && is_en_ru_layout_word(word)
+        && !is_excluded(cfg, word)
+    {
+        let (fixed, _) = fix_keyboard_layout_with_target(word);
+        if !is_excluded(cfg, &fixed) {
+            return Some(Suggestion {
+                text: fixed,
+                language: Some(true),
+                automatic: true,
+            });
         }
     }
     let body = word
@@ -258,11 +257,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
         return Some(result);
     }
     if word.contains(char::is_whitespace) {
-        if word.split_whitespace().any(|token| {
-            cfg.exceptions
-                .split(|c: char| c.is_whitespace() || c == ',')
-                .any(|s| s.to_lowercase() == token.to_lowercase())
-        }) {
+        if word.split_whitespace().any(|token| is_excluded(cfg, token)) {
             return None;
         }
         if word.split_whitespace().all(russian_token)
@@ -301,11 +296,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
         });
     }
     let lower = word.to_lowercase();
-    let excluded = |s: &str| {
-        cfg.exceptions
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .any(|x| x.to_lowercase() == s)
-    };
+    let excluded = |s: &str| is_excluded(cfg, s);
     if excluded(&lower) {
         return None;
     }
@@ -325,19 +316,6 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
     }
     let ru = lower.chars().all(|c| matches!(c, 'а'..='я' | 'ё'));
     if !ru && !lower.chars().all(|c| c.is_ascii_lowercase()) {
-        // Several Russian letters share keys with English punctuation.
-        if lower
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || EN_RU_PUNCT.contains(c))
-        {
-            let (fixed, _) = fix_keyboard_layout_with_target(word);
-            if fixed.chars().count() >= 4
-                && super::russian::contains(&fixed.to_lowercase())
-                && !excluded(&fixed.to_lowercase())
-            {
-                return replace(fixed, Some(true), true);
-            }
-        }
         return None;
     }
     if cfg.caps {

@@ -34,11 +34,6 @@ pub async fn week_comparison(state: Shared<'_>, work_hours: Option<[u32; 2]>) ->
 }
 
 #[tauri::command]
-pub fn recorded_days(state: Shared, month: String, device: Option<String>) -> Result<Vec<String>, String> {
-    state.recorded_days(&month, device.as_deref())
-}
-
-#[tauri::command]
 pub async fn calendar_heatmap(state: Shared<'_>, month: String, device: Option<String>) -> Result<Vec<WeekDay>, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || state.calendar_heatmap(&month, device.as_deref()))

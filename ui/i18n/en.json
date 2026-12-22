@@ -20,7 +20,6 @@
   "sync.now": "Sync now",
   "sync.off": "Sync is off",
   "sync.pending": "Connected. Waiting for the first sync.",
-  "sync.working": "Syncing…",
   "update.title": "Memory Log updates",
   "update.indicator": "Update available",
   "update.check": "Check for updates",
@@ -45,7 +44,6 @@
   "sync.bad_client": "Google rejected sign-in for this build. Contact the Memory Log developer.",
   "sync.code_rejected": "Google rejected the sign-in code. Start Google sign-in again.",
   "sync.bad_label": "The PC name must have 1 to 64 characters.",
-  "sync.busy": "Sync is already running. Try again when it finishes.",
   "sync.timeout": "Google did not return a sign-in response. Try connecting again.",
   "sync.network_timeout": "Google took too long to respond. Memory Log will retry syncing automatically.",
   "sync.sign_in_network_timeout": "Google took too long to respond during setup. Select Connect Google to sign in again.",
@@ -292,7 +290,6 @@
   "downloads.empty": "Nothing was downloaded this day",
   "sec.apps": "Most used",
   "sec.week": "Week",
-  "sec.tools": "Tools",
   "tools.export": "Export CSV",
   "tools.forget": "Forget the last 10 minutes",
   "tools.autostart": "Start with Windows",
@@ -364,7 +361,5 @@
   "widget.files.cancelled": "Cancelled",
   "widget.files.reveal": "Folder",
   "widget.files.delete_after_zip": "Delete original after archive",
-  "widget.files.deleted_original": "original deleted",
-  "widget.files.lock_free": "File is not locked",
-  "widget.files.lock_kill": "Kill"
+  "widget.files.deleted_original": "original deleted"
 }

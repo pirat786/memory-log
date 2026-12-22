@@ -10,11 +10,12 @@ fn main() {
     println!("cargo:rerun-if-changed=../ui");
     println!("cargo:rerun-if-env-changed=MEMORY_LOG_GOOGLE_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=MEMORY_LOG_GOOGLE_CLIENT_SECRET");
-    assert!(
-        !cfg!(feature = "google-sync-release")
-            || env::var("MEMORY_LOG_GOOGLE_CLIENT_SECRET").is_ok_and(|value| !value.trim().is_empty()),
-        "Set MEMORY_LOG_GOOGLE_CLIENT_SECRET from the Google Desktop OAuth client configuration to build with google-sync-release."
-    );
+    if cfg!(feature = "google-sync-release") {
+        assert!(
+            env::var("MEMORY_LOG_GOOGLE_CLIENT_SECRET").is_ok_and(|value| !value.trim().is_empty()),
+            "Set MEMORY_LOG_GOOGLE_CLIENT_SECRET from the Google Desktop OAuth client configuration to build with google-sync-release."
+        );
+    }
     let configured_id = env::var("MEMORY_LOG_GOOGLE_CLIENT_ID")
         .ok()
         .map(|id| id.trim().to_string())
