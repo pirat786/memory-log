@@ -10,10 +10,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Failed to create .venv-train' }
         uv pip install --python .venv-train/Scripts/python.exe torch --index-url https://download.pytorch.org/whl/cu126
         if ($LASTEXITCODE -ne 0) { throw 'Failed to install CUDA PyTorch' }
-        uv pip install --python .venv-train/Scripts/python.exe onnx onnxruntime zstandard
+        uv pip install --python .venv-train/Scripts/python.exe onnx onnxruntime onnxscript zstandard
         if ($LASTEXITCODE -ne 0) { throw 'Failed to install onnx/onnxruntime/zstandard' }
     }
-    $pyArgs = @('tools/train_neural.py', '--minutes', $Minutes)
+    $pyArgs = @('-u', 'tools/train_neural.py', '--minutes', $Minutes)
     if ($Corpus -ne '') {
         $pyArgs += @('--corpus', $Corpus)
     }
