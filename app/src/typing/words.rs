@@ -88,18 +88,6 @@ fn layout_span(text: &str) -> Option<&str> {
     accepted
 }
 
-fn layout_prefix_before_russian(prefix: &str) -> Option<&str> {
-    if let Some(span) = layout_span(prefix) {
-        return Some(span);
-    }
-    let token = prefix.split_whitespace().next_back()?;
-    if prefix.ends_with(token) && token.len() >= 2 && is_en_ru_layout_word(token) {
-        Some(&prefix[prefix.len() - token.len()..])
-    } else {
-        None
-    }
-}
-
 pub(super) fn suffix(context: &str) -> Option<&str> {
     let base = context.trim_end_matches(SPACES);
     let trimmed = if base
@@ -126,26 +114,37 @@ fn russian_token(token: &str) -> bool {
             .all(|c| matches!(c, 'а'..='я' | 'ё' | 'А'..='Я' | 'Ё' | '-'))
 }
 
-// A burst may contain several completed words before the first idle event.
+// A burst may contain an adaptive Russian phrase bounded by sentence/line breaks.
 pub(super) fn automatic_suffix(context: &str, cropped: bool) -> Option<&str> {
-    let mut end = context.trim_end_matches(SPACES).len();
+    let trimmed_end = context.trim_end_matches(SPACES).len();
+    let mut end = trimmed_end;
     let mut start = end;
-    for _ in 0..12 {
+    let mut has_russian = false;
+    while end > 0 {
         let Some(token) = context[..end].split_whitespace().next_back() else {
             break;
         };
-        if !context[..end].ends_with(token) || !russian_token(token) || (cropped && token.len() == end) {
+        if !context[..end].ends_with(token) || (cropped && token.len() == end) {
+            break;
+        }
+        let is_layout = token.len() >= 2 && is_en_ru_layout_word(token);
+        if start < trimmed_end && token.ends_with(['.', '!', '?']) && !is_layout {
+            break;
+        }
+        if russian_token(token) {
+            has_russian = true;
+        } else if !is_layout {
             break;
         }
         start = end - token.len();
         end = context[..start].trim_end_matches(SPACES).len();
-        if start == end {
+        if end == start || context[end..start].chars().any(|c| !SPACES.contains(&c)) {
             break;
         }
     }
-    if start < context.trim_end_matches(SPACES).len() {
+    if has_russian && start < trimmed_end {
         let prefix = context[..start].trim_end_matches(SPACES);
-        if let Some(span) = layout_prefix_before_russian(prefix) {
+        if let Some(span) = layout_span(prefix) {
             if !cropped || span.len() < prefix.len() {
                 start = prefix.len() - span.len();
             }
@@ -206,6 +205,14 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
                         continue;
                     }
                 }
+            }
+        }
+        if token.len() >= 2 && is_en_ru_layout_word(token) && !is_excluded(cfg, token) {
+            let (decoded, _) = fix_keyboard_layout_with_target(token);
+            if !is_excluded(cfg, &decoded) {
+                noisy = true;
+                parts.push((token, &part[token.len()..], Some(decoded)));
+                continue;
             }
         }
         let fixed = suggest(cfg, token)
@@ -374,7 +381,7 @@ fn try_layout_plus_typo(cfg: &Settings, word: &str) -> Option<Suggestion> {
 }
 
 pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
-    if word.is_empty() || word.len() > 256 {
+    if word.is_empty() || word.len() > 768 {
         return None;
     }
     if !word.contains(char::is_whitespace)
@@ -409,8 +416,11 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
         if word.split_whitespace().any(|token| is_excluded(cfg, token)) {
             return None;
         }
-        if word.split_whitespace().all(russian_token)
-            && word.chars().all(|c| !c.is_whitespace() || SPACES.contains(&c))
+        if word.chars().all(|c| !c.is_whitespace() || SPACES.contains(&c))
+            && word.split_whitespace().any(russian_token)
+            && word
+                .split_whitespace()
+                .all(|t| russian_token(t) || (t.len() >= 2 && is_en_ru_layout_word(t)))
         {
             return russian_phrase(cfg, word);
         }
@@ -419,7 +429,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
             let tail = &word[index..];
             if prefix.is_empty()
                 || prefix.len() == index
-                || layout_prefix_before_russian(prefix)? != prefix
+                || layout_span(prefix)? != prefix
                 || !tail.split_whitespace().all(russian_token)
                 || word.chars().any(|c| c.is_whitespace() && !SPACES.contains(&c))
             {
@@ -687,5 +697,21 @@ mod tests {
         let fixed = suggest(&cfg, tail).unwrap().text;
         assert!(fixed.starts_with("как дела"), "{fixed}");
         assert!(fixed.contains("пропускается"), "{fixed}");
+
+        let long_burst = "rfr дела и что мы будем делать дальше когда в большом предложении иногда пропускаектся разные слова";
+        let long_tail = automatic_suffix(long_burst, false).unwrap();
+        assert_eq!(long_tail, long_burst);
+        let long_fixed = suggest(&cfg, long_tail).unwrap().text;
+        assert!(long_fixed.starts_with("как дела"), "{long_fixed}");
+        assert!(long_fixed.contains("пропускается"), "{long_fixed}");
+
+        assert_eq!(
+            suggest(&cfg, "иногда rfr пропускаектся слова").map(|s| s.text),
+            Some("иногда как пропускается слова".to_string())
+        );
+        assert_eq!(
+            automatic_suffix("Привет мир. rfr дела", false),
+            Some("rfr дела")
+        );
     }
 }

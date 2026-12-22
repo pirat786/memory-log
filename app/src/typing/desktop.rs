@@ -87,7 +87,8 @@ unsafe fn previous_word(range: &IUIAutomationTextRange, manual: bool) -> Option<
     let start = TextPatternRangeEndpoint_Start;
     let end = TextPatternRangeEndpoint_End;
     let left = range.Clone().ok()?;
-    let moved = left.MoveEndpointByUnit(start, TextUnit_Character, -64).ok()?;
+    const CONTEXT_CHARS: i32 = 256;
+    let moved = left.MoveEndpointByUnit(start, TextUnit_Character, -CONTEXT_CHARS).ok()?;
     let context = read(&left)?;
     let trimmed = context.trim_end_matches(words::SPACES);
     if !manual {
@@ -100,9 +101,9 @@ unsafe fn previous_word(range: &IUIAutomationTextRange, manual: bool) -> Option<
     let suffix = if manual {
         words::suffix(&context)?
     } else {
-        words::automatic_suffix(&context, moved == -64)?
+        words::automatic_suffix(&context, moved == -CONTEXT_CHARS)?
     };
-    if moved == -64 && suffix == context {
+    if moved == -CONTEXT_CHARS && suffix == context {
         return None;
     }
     range

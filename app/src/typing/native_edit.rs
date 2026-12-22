@@ -88,7 +88,8 @@ pub(super) unsafe fn read(edit: HWND, manual: bool, filename: bool) -> Option<Ta
         if !manual && (end > last + 2 || end != stem) {
             return None;
         }
-        let from = end.saturating_sub(64);
+        const CONTEXT_CHARS: usize = 256;
+        let from = end.saturating_sub(CONTEXT_CHARS);
         let context = String::from_utf16_lossy(&slice[from..]);
         let suffix = if manual || filename {
             super::words::suffix(&context)?
@@ -100,7 +101,8 @@ pub(super) unsafe fn read(edit: HWND, manual: bool, filename: bool) -> Option<Ta
         }
         let pos = end.checked_sub(suffix.encode_utf16().count())?;
         // A soft-wrapped line may start in the middle of a word.
-        if (pos == 0 && base != 0 && GetWindowLongW(edit, GWL_STYLE) & ES_AUTOHSCROLL == 0) || end - pos > 64
+        if (pos == 0 && base != 0 && GetWindowLongW(edit, GWL_STYLE) & ES_AUTOHSCROLL == 0)
+            || end - pos > CONTEXT_CHARS
         {
             return None;
         }
