@@ -10,3 +10,4 @@ node_modules
 /pass/
 /.venv-train/
 /tools/checkpoints/
+__pycache__/

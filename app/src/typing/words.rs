@@ -233,6 +233,60 @@ fn is_excluded(cfg: &Settings, word: &str) -> bool {
         .any(|x| x.to_lowercase() == lower)
 }
 
+fn try_layout_plus_typo(cfg: &Settings, word: &str) -> Option<Suggestion> {
+    if !cfg.spelling
+        || word.contains(char::is_whitespace)
+        || word.chars().count() < 5
+        || is_excluded(cfg, word)
+    {
+        return None;
+    }
+    let mut has_alpha = false;
+    let mut pure_ascii = true;
+    for c in word.chars() {
+        if c.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if EN_RU_PUNCT.contains(c) {
+            pure_ascii = false;
+        } else {
+            return None;
+        }
+    }
+    if !has_alpha {
+        return None;
+    }
+    let lower_en = word.to_ascii_lowercase();
+    if pure_ascii && (is_english(&lower_en) || system_check(&lower_en, false).0 == Some(true)) {
+        return None;
+    }
+    let (decoded, _) = fix_keyboard_layout_with_target(word);
+    let decoded_lower = decoded.to_lowercase();
+    if !decoded_lower.chars().all(|c| matches!(c, 'а'..='я' | 'ё'))
+        || super::russian::contains(&decoded_lower)
+        || system_check(&decoded_lower, true).0 == Some(true)
+    {
+        return None;
+    }
+    let (fixed, auto) = super::russian::best(&decoded_lower)?;
+    let no_en_vowels = !lower_en.chars().any(|c| "aeiouy".contains(c));
+    if !auto && pure_ascii && !no_en_vowels {
+        return None;
+    }
+    if is_excluded(cfg, fixed) {
+        return None;
+    }
+    let text = if decoded != decoded_lower && decoded == title(&decoded) {
+        title(fixed)
+    } else {
+        fixed.to_owned()
+    };
+    Some(Suggestion {
+        text,
+        language: Some(true),
+        automatic: true,
+    })
+}
+
 pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
     if word.is_empty() || word.len() > 256 {
         return None;
@@ -325,7 +379,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
     }
     let ru = lower.chars().all(|c| matches!(c, 'а'..='я' | 'ё'));
     if !ru && !lower.chars().all(|c| c.is_ascii_lowercase()) {
-        return None;
+        return try_layout_plus_typo(cfg, word);
     }
     if cfg.caps {
         if let Some(fixed) = caps(word) {
@@ -363,7 +417,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
     }
     // Only Russian spelling is corrected. Latin input is checked for wrong layout above.
     if !ru {
-        return None;
+        return try_layout_plus_typo(cfg, word);
     }
     let fixed = candidate?;
     if fixed == lower || excluded(&fixed) || !fixed.chars().all(char::is_alphabetic) {
@@ -495,10 +549,17 @@ mod tests {
             ("услджкнить", "усложнить"),
             ("препиняиния", "препинания"),
             ("запусить", "запустить"),
+            ("gbdtn", "привет"),
+            ("Gbdtn", "Привет"),
+            ("hf,jftn", "работает"),
+            ("ctujyz", "сегодня"),
         ] {
             assert_eq!(suggest(&cfg, src).map(|s| s.text), Some(dst.to_string()), "{src}");
         }
         assert!(suggest(&cfg, "на стол").is_none());
+        for word in ["github", "hello", "python", "world", "config"] {
+            assert!(suggest(&cfg, word).is_none(), "{word}");
+        }
         assert_eq!(suffix("hf,jnf."), Some("hf,jnf."));
         assert_eq!(suffix("z pyf."), Some("z pyf."));
         assert_eq!(
