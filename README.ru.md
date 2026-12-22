@@ -103,6 +103,38 @@ cargo build --release --manifest-path app/Cargo.toml --features google-sync-rele
 отражается на остальных. Отключение синхронизации на ПК сохраняет данные на Google Drive.
 Для внешнего OAuth-приложения в режиме Testing Google выдаёт токены обновления на семь дней.
 
+## Проверка русской автокоррекции
+
+Словарь предлагает варианты исправления. Модель из `app/keyboard-model/ru_pairs.json` оценивает
+36 признаков опечатки, а RuBERT учитывает контекст фразы. Индекс OpenCorpora помогает
+распознавать редкие словоформы. Для пересборки индекса служит `uv run tools/build_morph_index.py`.
+Все компоненты встроены в EXE.
+Приложение не обучается на пользовательском вводе.
+
+Для воспроизведения проверки нужны Python 3.10+, NumPy и загруженные зависимости Cargo.
+
+```powershell
+python tools/train_pairs.py --compare
+```
+
+Скрипт загружает фиксированные версии [SAGE](https://huggingface.co/datasets/ai-forever/spellcheck_benchmark)
+и [Spell Correction RU](https://huggingface.co/datasets/melsmm/spell-correction-ru),
+проверяет SHA-256 и сравнивает словарь с RuBERT до и после подключения модели выбора слов.
+Проверка охватывает MultidomainGold, RUSpellRU, GitHubTypoCorpusRu и отложенные документы
+Russian GEC. Для каждого корпуса скрипт берёт первый контекст каждой уникальной
+пары слов в пределах корпуса и до пяти соседних слов с каждой стороны. Системная проверка
+Windows и ввод в поля приложений в эту метрику не входят.
+Результат сохраняется в `tools/checkpoints/spell-pairs/comparison.json`. Точность равна доле
+верных замен среди выполненных. Если уменьшается число верных исправлений или растёт число
+ошибочных, скрипт возвращает ненулевой код даже при росте точности.
+
+Запуск без `--compare` обучает кандидата на MultidomainGold, Russian GEC и синтетических
+примерах из первых 48 МиБ файла `synth_spell_correction_1m.csv`. Входные слова тестовых
+наборов исключены из обучения. Веса `ru_pairs.json` и отчёт `experimental.json` сохраняются
+в ту же папку. Встроенные веса остаются без изменений.
+Локальная выборка SAGE из `example_data/RUSpellRU` совпадает с обучающей частью RUSpellRU
+и используется отдельно для проверки совместимости.
+
 ## Сборка из исходников (Windows)
 
 1. [Rust](https://rustup.rs) (stable)

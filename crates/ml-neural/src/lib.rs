@@ -7,6 +7,7 @@ const VERSION: u8 = 1;
 const UNK_ID: usize = 1;
 const CLS_ID: usize = 2;
 const SEP_ID: usize = 3;
+const MAX_PIECES: usize = 8;
 const MASK_ID: usize = 4;
 
 struct QMat {
@@ -120,11 +121,16 @@ impl<'a> Reader<'a> {
 }
 
 static MODEL: LazyLock<NeuralModel> = LazyLock::new(|| {
-    let raw = zstd::stream::decode_all(Cursor::new(include_bytes!(
-        "../../keyboard-model/ru_neural.mln"
-    )))
-    .expect("invalid embedded ru_neural.mln");
-    assert!(&raw[..4] == MAGIC && raw[4] == VERSION, "bad ru_neural header");
+    let bytes: &[u8] = include_bytes!("../../../app/keyboard-model/ru_neural.mln");
+    #[cfg(test)]
+    let candidate = std::env::var_os("ML_TEST_MODEL").map(|p| std::fs::read(p).unwrap());
+    #[cfg(test)]
+    let bytes = candidate.as_deref().unwrap_or(bytes);
+    let raw = zstd::stream::decode_all(Cursor::new(bytes)).expect("invalid embedded ru_neural.mln");
+    assert!(
+        &raw[..4] == MAGIC && raw[4] == VERSION,
+        "bad ru_neural header"
+    );
     let mut r = Reader(&raw[5..]);
     let _vocab_size = r.u32() as usize;
     let hidden = r.u32() as usize;
@@ -214,7 +220,11 @@ impl NeuralModel {
         if piece.is_empty() {
             return;
         }
-        let chars: Vec<usize> = piece.char_indices().map(|(i, _)| i).chain([piece.len()]).collect();
+        let chars: Vec<usize> = piece
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([piece.len()])
+            .collect();
         let n = chars.len() - 1;
         let mut start = 0usize;
         let mut sub_ids = Vec::new();
@@ -307,9 +317,15 @@ impl NeuralModel {
         for layer in &self.layers {
             for t in 0..seq {
                 let xt = &x[t * h..(t + 1) * h];
-                layer.q_w.matvec_add(xt, &layer.q_b, &mut q[t * h..(t + 1) * h]);
-                layer.k_w.matvec_add(xt, &layer.k_b, &mut k[t * h..(t + 1) * h]);
-                layer.v_w.matvec_add(xt, &layer.v_b, &mut v[t * h..(t + 1) * h]);
+                layer
+                    .q_w
+                    .matvec_add(xt, &layer.q_b, &mut q[t * h..(t + 1) * h]);
+                layer
+                    .k_w
+                    .matvec_add(xt, &layer.k_b, &mut k[t * h..(t + 1) * h]);
+                layer
+                    .v_w
+                    .matvec_add(xt, &layer.v_b, &mut v[t * h..(t + 1) * h]);
             }
 
             for head in 0..self.heads {
@@ -373,75 +389,115 @@ impl NeuralModel {
     }
 }
 
-pub(super) fn score_candidates(
-    words: &[&str],
-    mask_idx: usize,
-    candidates: &[&str],
-) -> Option<Vec<f32>> {
+pub struct Scores {
+    pub values: Vec<f32>,
+    single: Vec<bool>,
+}
+
+impl Scores {
+    pub fn required_margin(&self, winner: usize) -> f32 {
+        // Newly eligible fragmented alternatives need stronger evidence.
+        if self.single[winner] && self.single.iter().filter(|&&one| one).count() >= 2 {
+            1.8
+        } else {
+            4.0
+        }
+    }
+}
+
+/// Share a masked forward pass among candidates with the same WordPiece length.
+pub fn score_candidates(words: &[&str], mask_idx: usize, candidates: &[&str]) -> Option<Scores> {
     if words.len() < 2 || mask_idx >= words.len() || candidates.len() < 2 {
         return None;
     }
     let m = &*MODEL;
-    let mut cand_ids: Vec<Option<usize>> = Vec::with_capacity(candidates.len());
-    let mut valid_count = 0usize;
-    let mut tmp = Vec::new();
-    for &c in candidates {
-        tmp.clear();
-        m.encode_token(c, &mut tmp);
-        if tmp.len() == 1 && tmp[0] != UNK_ID {
-            cand_ids.push(Some(tmp[0]));
-            valid_count += 1;
-        } else {
-            cand_ids.push(None);
+    let mut pieces = Vec::new();
+    for candidate in candidates {
+        let mut ids = Vec::new();
+        m.encode_token(candidate, &mut ids);
+        // Bound latency for fragmented names and out-of-vocabulary words.
+        if ids.len() > MAX_PIECES || ids.iter().any(|&id| id <= MASK_ID) {
+            ids.clear();
         }
+        pieces.push(ids);
     }
-    if valid_count < 2 {
+    if pieces.iter().filter(|p| !p.is_empty()).count() < 2 {
         return None;
     }
-
-    let mut ids = Vec::with_capacity(words.len() * 2 + 2);
-    ids.push(CLS_ID);
-    let mut mask_pos = None;
-    for (i, &w) in words.iter().enumerate() {
-        if i == mask_idx {
-            mask_pos = Some(ids.len());
-            ids.push(MASK_ID);
-        } else {
-            m.encode_token(w, &mut ids);
+    let mut left = vec![];
+    let mut right = vec![];
+    for w in &words[..mask_idx] {
+        m.encode_token(w, &mut left);
+    }
+    for w in &words[mask_idx + 1..] {
+        m.encode_token(w, &mut right);
+    }
+    let mut scores = vec![f32::NEG_INFINITY; candidates.len()];
+    let mut lengths = pieces.iter().map(Vec::len).filter(|&n| n > 0);
+    let first = lengths.next()?;
+    let mixed = lengths.any(|n| n != first);
+    for len in 1..=MAX_PIECES {
+        if !pieces.iter().any(|p| p.len() == len) {
+            continue;
         }
-        if ids.len() + 2 >= m.max_pos {
-            break;
+        let room = m.max_pos.checked_sub(len + 2)?;
+        let before = left
+            .len()
+            .min((room / 2).max(room.saturating_sub(right.len())));
+        let mut ids = vec![CLS_ID];
+        ids.extend_from_slice(&left[left.len() - before..]);
+        let start = ids.len();
+        ids.resize(start + len, MASK_ID);
+        ids.extend(right.iter().take(room - before));
+        ids.push(SEP_ID);
+        let hidden = m.forward(&ids);
+        for offset in 0..len {
+            let at = (start + offset) * m.hidden;
+            let logits = m.mask_output(&hidden[at..at + m.hidden]);
+            // Raw logits from different mask positions have unrelated offsets.
+            let norm = if mixed { m.log_partition(&logits) } else { 0.0 };
+            for (i, p) in pieces.iter().enumerate().filter(|(_, p)| p.len() == len) {
+                let id = p[offset];
+                let score = m.mlm_dec_w.row_dot(id, &logits) + m.mlm_dec_b[id] - norm;
+                if offset == 0 {
+                    scores[i] = 0.0;
+                }
+                scores[i] += score / len as f32;
+            }
         }
     }
-    ids.push(SEP_ID);
-    let mask_pos = mask_pos.filter(|&p| p < m.max_pos && p < ids.len())?;
+    Some(Scores {
+        values: scores,
+        single: pieces.iter().map(|p| p.len() == 1).collect(),
+    })
+}
 
-    let hidden = m.forward(&ids);
-    let h = m.hidden;
-    let vec_at = &hidden[mask_pos * h..(mask_pos + 1) * h];
-    let mut mlm_h = vec![0.0f32; h];
-    m.mlm_dense_w.matvec_add(vec_at, &m.mlm_dense_b, &mut mlm_h);
-    for val in &mut mlm_h {
-        *val = NeuralModel::gelu(*val);
+impl NeuralModel {
+    fn mask_output(&self, hidden: &[f32]) -> Vec<f32> {
+        let mut x = vec![0.0; self.hidden];
+        self.mlm_dense_w
+            .matvec_add(hidden, &self.mlm_dense_b, &mut x);
+        for v in &mut x {
+            *v = Self::gelu(*v);
+        }
+        Self::layer_norm(&mut x, &self.mlm_ln_w, &self.mlm_ln_b);
+        x
     }
-    NeuralModel::layer_norm(&mut mlm_h, &m.mlm_ln_w, &m.mlm_ln_b);
 
-    let scores = cand_ids
-        .into_iter()
-        .map(|opt_tid| match opt_tid {
-            Some(tid) => m.mlm_dec_w.row_dot(tid, &mlm_h) + m.mlm_dec_b[tid],
-            None => f32::NEG_INFINITY,
-        })
-        .collect();
-    Some(scores)
+    fn log_partition(&self, x: &[f32]) -> f32 {
+        let mut logits = vec![0.0; self.mlm_dec_b.len()];
+        self.mlm_dec_w.matvec_add(x, &self.mlm_dec_b, &mut logits);
+        let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        max + logits.iter().map(|v| (v - max).exp()).sum::<f32>().ln()
+    }
 }
 
 #[cfg(test)]
-pub(super) fn pick_candidate(words: &[&str], mask_idx: usize, candidates: &[&str]) -> Option<usize> {
+fn pick_candidate(words: &[&str], mask_idx: usize, candidates: &[&str]) -> Option<usize> {
     let scores = score_candidates(words, mask_idx, candidates)?;
     let mut best = (0usize, f32::NEG_INFINITY);
     let mut second = f32::NEG_INFINITY;
-    for (idx, score) in scores.into_iter().enumerate() {
+    for (idx, score) in scores.values.into_iter().enumerate() {
         if score > best.1 {
             second = best.1;
             best = (idx, score);
@@ -452,7 +508,7 @@ pub(super) fn pick_candidate(words: &[&str], mask_idx: usize, candidates: &[&str
     (best.1 - second >= 0.4).then_some(best.0)
 }
 
-pub(super) fn comma_positions(words: &[&str], threshold: f32) -> Vec<bool> {
+pub fn comma_positions(words: &[&str], threshold: f32) -> Vec<bool> {
     let mut result = vec![false; words.len()];
     if words.len() < 4 {
         return result;
@@ -513,11 +569,19 @@ mod tests {
             Some(1)
         );
         assert_eq!(
-            pick_candidate(&["он", "пивет", "код", "на", "ноутбуке"], 1, &["привет", "пишет"]),
+            pick_candidate(
+                &["он", "пивет", "код", "на", "ноутбуке"],
+                1,
+                &["привет", "пишет"]
+            ),
             Some(1)
         );
         assert_eq!(
-            pick_candidate(&["пивет", "как", "у", "тебя", "дела"], 0, &["привет", "пишет"]),
+            pick_candidate(
+                &["пивет", "как", "у", "тебя", "дела"],
+                0,
+                &["привет", "пишет"]
+            ),
             Some(0)
         );
     }
@@ -525,11 +589,104 @@ mod tests {
     #[test]
     fn contextual_commas_stay_conservative() {
         let commas = comma_positions(
-            &["Когда", "перемещаешь", "блоки", "то", "они", "меняются", "местами"],
+            &[
+                "Когда",
+                "перемещаешь",
+                "блоки",
+                "то",
+                "они",
+                "меняются",
+                "местами",
+            ],
             0.95,
         );
         assert!(commas[2], "expected comma after 'блоки': {commas:?}");
-        let chat = comma_positions(&["Витя", "не", "пиши", "пока", "задачи", "я", "обновлю", "серв"], 0.95);
+        let chat = comma_positions(
+            &[
+                "Витя",
+                "не",
+                "пиши",
+                "пока",
+                "задачи",
+                "я",
+                "обновлю",
+                "серв",
+            ],
+            0.95,
+        );
         assert!(chat.iter().all(|&c| !c), "unexpected comma: {chat:?}");
+    }
+
+    #[test]
+    fn fragmented_candidates_share_scores_without_unknown_tokens() {
+        let options = ["привет", "программист", "программирование", "🧪"];
+        let mut ids = Vec::new();
+        MODEL.encode_token(options[2], &mut ids);
+        assert!(ids.len() > 1 && ids.len() <= MAX_PIECES, "{ids:?}");
+        let scores = score_candidates(&["изучаю", "слово"], 1, &options)
+            .unwrap()
+            .values;
+        assert!(scores[0].is_finite() && scores[2].is_finite());
+        assert_eq!(scores[3], f32::NEG_INFINITY);
+        let mut reversed = options;
+        reversed.reverse();
+        let other = score_candidates(&["изучаю", "слово"], 1, &reversed)
+            .unwrap()
+            .values;
+        assert_eq!(scores, other.into_iter().rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[ignore = "requires local evaluation corpus"]
+    fn holdout() {
+        let corpus = std::fs::read_to_string(std::env::var_os("ML_TEST_CORPUS").unwrap()).unwrap();
+        let lines: Vec<_> = corpus.lines().filter(|l| !l.trim().is_empty()).collect();
+        let (mut n, mut tp, mut fp, mut missed) = (0, 0, 0, 0);
+        let mut latencies = vec![];
+        for line in lines.iter().skip(lines.len() * 95 / 100) {
+            let mut labels = vec![];
+            let mut words = vec![];
+            for word in line.split_whitespace() {
+                if word == "," {
+                    if let Some(last) = labels.last_mut() {
+                        *last = true;
+                    }
+                    continue;
+                }
+                let clean = word
+                    .trim_end_matches(['.', '!', '?', ',', ':', ';'])
+                    .to_lowercase();
+                if !clean.is_empty() {
+                    words.push(clean);
+                    labels.push(word.ends_with(','));
+                }
+            }
+            if words.len() < 4 {
+                continue;
+            }
+            let refs = words.iter().map(String::as_str).collect::<Vec<_>>();
+            let start = std::time::Instant::now();
+            let pred = comma_positions(&refs, 0.95);
+            latencies.push(start.elapsed().as_micros());
+            for (&p, &g) in pred.iter().zip(&labels).take(labels.len() - 1) {
+                match (p, g) {
+                    (true, true) => tp += 1,
+                    (true, false) => fp += 1,
+                    (false, true) => missed += 1,
+                    _ => {}
+                }
+            }
+            n += 1;
+            if n == 500 {
+                break;
+            }
+        }
+        assert_eq!(n, 500);
+        assert!(tp > 0);
+        latencies.sort_unstable();
+        println!(
+            "ML_METRICS {tp} {fp} {missed} median_us={} p95_us={}",
+            latencies[250], latencies[475]
+        );
     }
 }

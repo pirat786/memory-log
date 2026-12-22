@@ -56,7 +56,7 @@ fn key_pos(ch: char) -> Option<(i8, i8)> {
     None
 }
 
-fn is_adjacent(a: char, b: char) -> bool {
+pub(super) fn is_adjacent(a: char, b: char) -> bool {
     a != b
         && matches!(
             (key_pos(a), key_pos(b)),
@@ -100,8 +100,16 @@ pub fn is_orthographic_pair(a: char, b: char) -> bool {
     )
 }
 
+static DERIVED: LazyLock<std::collections::HashSet<&'static str>> =
+    LazyLock::new(|| model().ru_derived.lines().collect());
+
+pub(super) fn frequency(word: &str) -> u32 {
+    DICTIONARY.get(word).copied().unwrap_or_default()
+}
+
 pub(super) fn contains(word: &str) -> bool {
     DICTIONARY.contains_key(word)
+        || DERIVED.contains(word)
         || (word.contains('ё') && DICTIONARY.contains_key(word.replace('ё', "е").as_str()))
 }
 
@@ -328,6 +336,46 @@ static SYMSPELL: LazyLock<HashMap<String, Vec<&'static str>>> = LazyLock::new(||
     index
 });
 
+// A transposition can hide an adjacent-key slip on one of the two keys.
+// Inferred forms have no frequency, so require a unique match and an unseen trigram.
+fn swapped_neighbor(chars: &[char]) -> Option<&'static str> {
+    if !(7..=24).contains(&chars.len()) || rarest_trigram(chars) != 0 {
+        return None;
+    }
+    let mut found = None;
+    let mut buf = String::with_capacity(chars.len() * 2);
+    for i in 1..chars.len() - 2 {
+        let (a, b) = (chars[i], chars[i + 1]);
+        if a == b {
+            continue;
+        }
+        for (x, y) in adjacent_letters(a)
+            .into_iter()
+            .map(|c| (b, c))
+            .chain(adjacent_letters(b).into_iter().map(|c| (c, a)))
+        {
+            if x == a || y == b {
+                continue;
+            }
+            buf.clear();
+            buf.extend(&chars[..i]);
+            buf.extend([x, y]);
+            buf.extend(&chars[i + 2..]);
+            let entry = DICTIONARY
+                .get_key_value(buf.as_str())
+                .map(|(&w, _)| w)
+                .or_else(|| DERIVED.get(buf.as_str()).copied());
+            if let Some(word) = entry {
+                if found.is_some_and(|other| other != word) {
+                    return None;
+                }
+                found = Some(word);
+            }
+        }
+    }
+    found
+}
+
 fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
     if !(7..=24).contains(&chars.len()) {
         return None;
@@ -389,6 +437,11 @@ fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
     let entry = best?;
     let freq = DICTIONARY[entry];
     let first = entry.chars().next()?;
+    // Two edits confined to the ending often replace a valid inflection.
+    let prefix = entry.chars().zip(chars).take_while(|(a,b)| a == *b).count();
+    if prefix + 3 >= chars.len().max(entry.chars().count()) && rarest_trigram(chars) > 1 {
+        return None;
+    }
     let starts_ok = first == chars[0] || is_orthographic_pair(first, chars[0]);
     (starts_ok
         && (freq >= 350 || (freq >= 300 && second == 0))
@@ -534,7 +587,9 @@ pub fn rank(word: &str) -> Option<(&'static str, bool, Option<usize>)> {
         };
         Some((entry, baseline, bin))
     } else {
-        rank_two_edits(&chars).map(|entry| (entry, true, None))
+        rank_two_edits(&chars)
+            .or_else(|| swapped_neighbor(&chars))
+            .map(|entry| (entry, true, None))
     }
 }
 
@@ -564,7 +619,7 @@ pub(super) fn ambiguous_candidates(word: &str) -> Vec<(&'static str, u32)> {
         .into_iter()
         .map(|(entry, (freq, score))| (entry, freq, score))
         .collect();
-    list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
+    list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(b.0)));
     let Some(&(_, _, top_score)) = list.first() else {
         return Vec::new();
     };
@@ -583,6 +638,15 @@ mod tests {
             .keys()
             .all(|w| w.chars().all(|c| matches!(c, 'а'..='я' | 'ё'))));
         assert!(best("правиьность").unwrap().1);
+    }
+
+    #[test]
+    fn combined_keyboard_slips_require_a_unique_dictionary_form() {
+        assert!(contains("дообучим"));
+        assert_eq!(best("дообумчм"), Some(("дообучим", true)));
+        assert_eq!(best("дообучим"), None);
+        assert_eq!(best("дообучить"), None);
+        assert_eq!(swapped_neighbor(&"проверка".chars().collect::<Vec<_>>()), None);
     }
 
     #[test]

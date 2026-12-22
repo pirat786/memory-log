@@ -1,0 +1,7 @@
+[package]
+name = "ml-neural"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+zstd = "0.13"

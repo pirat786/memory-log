@@ -67,6 +67,7 @@ fn pack_from_legacy() -> Result<(), String> {
             .map_err(|e| e.to_string())?,
         en_words: std::fs::read_to_string(dir.join("words.txt")).map_err(|e| e.to_string())?,
         ru_confidence: vec![0u8; BINS],
+        ru_derived: String::new(),
     };
     let encoded = model::encode(&data)?;
     std::fs::write(dir.join("ru_model.mlm"), encoded).map_err(|e| e.to_string())?;
@@ -90,6 +91,7 @@ fn main() {
         ru_compounds: data.ru_compounds.clone(),
         en_words: data.en_words.clone(),
         ru_confidence: data.ru_confidence.clone(),
+        ru_derived: data.ru_derived.clone(),
     });
 
     let words: Vec<(&str, u32)> = ru_zipf

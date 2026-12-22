@@ -8,6 +8,10 @@ build = "build.rs"
 name = "train_typing"
 path = "../tools/train_typing.rs"
 
+[[example]]
+name = "spell_features"
+path = "../tools/spell_features.rs"
+
 [features]
 updater = ["dep:tauri-plugin-updater"]
 google-sync-release = ["tauri/custom-protocol", "updater"]
@@ -16,6 +20,7 @@ google-sync-release = ["tauri/custom-protocol", "updater"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ml-neural = { path = "../crates/ml-neural" }
 ml-core.workspace = true
 ml-storage.workspace = true
 ml-collector.workspace = true

@@ -26,3 +26,9 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.release.package.ml-neural]
+opt-level = 3
+
+[profile.test.package.ml-neural]
+opt-level = 3

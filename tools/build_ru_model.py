@@ -65,8 +65,36 @@ for form in morph.dictionary.words.iterkeys():
             compounds.add(form)
 ru_compounds = "\n".join(sorted(compounds)) + "\n"
 
+# A prefixed action noun can attest a verb family missing from wordfreq.
+# Keep these inferred forms separate because they have no measured frequency.
+known = {word for words in bins.values() for word in words}
+derived = set()
+for noun in morph.dictionary.words.iterkeys():
+    if not noun.endswith(("ение", "ание")) or not re.fullmatch("[а-яё]{8,24}", noun):
+        continue
+    for prefix in ("до", "пере", "недо"):
+        if not noun.startswith(prefix):
+            continue
+        base = noun[len(prefix):]
+        if len(base) < 8 or base not in known:
+            continue
+        verb = base[:-4] + ("ить" if base.endswith("ение") else "ать")
+        if verb not in known:
+            continue
+        for parsed in morph.parse(verb):
+            if parsed.tag.POS != "INFN" or parsed.tag.aspect != "perf":
+                continue
+            for form in parsed.lexeme:
+                word = prefix + form.word
+                if (form.tag.POS in ("VERB", "INFN") and form.word in known
+                        and any(p.normal_form == prefix + verb for p in morph.parse(word))):
+                    derived.add(word)
+ru_derived = "\n".join(sorted(derived - known)) + "\n"
+print(len(derived - known), "derived forms")
+
 raw = bytearray(MAGIC + bytes([VERSION]))
-for section in (ru_zipf.encode("utf-8"), bytes(trigrams), ru_compounds.encode("utf-8"), en_words, ru_confidence):
+for section in (ru_zipf.encode("utf-8"), bytes(trigrams), ru_compounds.encode("utf-8"),
+                en_words, ru_confidence, ru_derived.encode("utf-8")):
     raw.extend(struct.pack("<I", len(section)))
     raw.extend(section)
 

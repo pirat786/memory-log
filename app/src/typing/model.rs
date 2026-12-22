@@ -9,6 +9,7 @@ pub struct ModelData {
     pub ru_compounds: String,
     pub en_words: String,
     pub ru_confidence: Vec<u8>,
+    pub ru_derived: String,
 }
 
 #[allow(dead_code)]
@@ -41,7 +42,8 @@ pub fn encode(data: &ModelData) -> Result<Vec<u8>, String> {
             + data.ru_trigrams.len()
             + data.ru_compounds.len()
             + data.en_words.len()
-            + data.ru_confidence.len(),
+            + data.ru_confidence.len()
+            + 4 + data.ru_derived.len(),
     );
     raw.extend_from_slice(MAGIC);
     raw.push(VERSION);
@@ -50,6 +52,9 @@ pub fn encode(data: &ModelData) -> Result<Vec<u8>, String> {
     push_section(&mut raw, data.ru_compounds.as_bytes())?;
     push_section(&mut raw, data.en_words.as_bytes())?;
     push_section(&mut raw, &data.ru_confidence)?;
+    if !data.ru_derived.is_empty() {
+        push_section(&mut raw, data.ru_derived.as_bytes())?;
+    }
     zstd::stream::encode_all(Cursor::new(raw), 19).map_err(|e| e.to_string())
 }
 
@@ -70,6 +75,11 @@ pub fn decode(compressed: &[u8]) -> Result<ModelData, String> {
         .map_err(|e| e.to_string())?
         .to_owned();
     let ru_confidence = take_section(&mut rest)?.to_vec();
+    let ru_derived = if rest.is_empty() {
+        String::new()
+    } else {
+        String::from_utf8(take_section(&mut rest)?.to_vec()).map_err(|e| e.to_string())?
+    };
     if !rest.is_empty() {
         return Err("Trailing bytes in model".into());
     }
@@ -79,5 +89,6 @@ pub fn decode(compressed: &[u8]) -> Result<ModelData, String> {
         ru_compounds,
         en_words,
         ru_confidence,
+        ru_derived,
     })
 }

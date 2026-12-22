@@ -10,7 +10,7 @@ mod desktop;
 pub(crate) mod model;
 #[cfg(windows)]
 mod native_edit;
-mod neural;
+mod rerank;
 mod russian;
 #[cfg(windows)]
 mod watch;
@@ -117,7 +117,7 @@ impl Typing {
 
 #[tauri::command]
 pub fn typing_license() -> &'static str {
-    "Russian word frequency and morphology data: wordfreq (Apache-2.0 / CC-BY-SA-4.0) and OpenCorpora / pymorphy3 (CC-BY-SA-4.0).\nEnglish word list: SCOWL / words.txt."
+    "Russian word frequency and morphology data: wordfreq (Apache-2.0 / CC-BY-SA-4.0) and OpenCorpora / pymorphy3 (CC-BY-SA-4.0).\nEnglish word list: SCOWL / words.txt.\nSpelling ranker: MultidomainGold, Martynov et al. (MIT), https://huggingface.co/datasets/ai-forever/spellcheck_benchmark\nAdditional pairs: melsmm/spell-correction-ru (Apache-2.0), https://huggingface.co/datasets/melsmm/spell-correction-ru"
 }
 
 pub fn toggle(app: &AppHandle, state: &Arc<AppState>, enabled: bool) -> Result<bool, String> {

@@ -6,8 +6,7 @@
 Fine-tune cointegrated/rubert-tiny2 on RTX 4060 for:
   1. Contextual Russian comma placement (token-level binary head; never alters words/numbers/English)
   2. Contextual candidate disambiguation via the pretrained MLM head
-Then prune vocabulary to 16,384 tokens, export to ONNX INT8, and benchmark on CPU
-including the real records from components_inventory.sqlite3.
+Evaluate the pruned ONNX INT8 model on the corpus holdout.
 """
 
 from __future__ import annotations
@@ -15,8 +14,6 @@ from __future__ import annotations
 import argparse
 import math
 import random
-import re
-import sqlite3
 import time
 from collections import Counter
 from pathlib import Path
@@ -337,62 +334,49 @@ def evaluate_cpu(onnx_path: Path, tokenizer, holdout_lines: list[str]) -> None:
         best, all_s = disambiguate(sess, tokenizer, tmpl, cands)
         print(f"  {tmpl!r} -> {best!r} {[(c, round(s, 2)) for c, s in all_s]}")
 
-    # 3. Real DB check (read-only)
-    db_path = Path(r"c:\RABOTA\Cods\data\components_inventory.sqlite3")
-    if db_path.exists():
-        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-        cur = con.cursor()
-        ru_re = re.compile(r"[а-яёА-ЯЁ]{2,}")
-        queries = [
-            ("tasks.name", "SELECT name FROM tasks WHERE name IS NOT NULL"),
-            ("tasks.desc", "SELECT description FROM tasks WHERE description IS NOT NULL"),
-            ("task_comments", "SELECT content FROM task_comments WHERE content IS NOT NULL"),
-            ("messages", "SELECT content FROM messages WHERE content IS NOT NULL AND COALESCE(deleted,0)=0"),
-            ("group_messages", "SELECT content FROM group_messages WHERE content IS NOT NULL AND COALESCE(deleted,0)=0"),
-        ]
-        samples = []
-        seen = set()
-        for src_name, sql in queries:
-            picked = 0
-            for (txt,) in cur.execute(sql).fetchall():
-                s = " ".join(str(txt).split())
-                if not (15 <= len(s) <= 95):
-                    continue
-                if "http://" in s or "https://" in s or "@" in s or "{" in s or "<" in s:
-                    continue
-                if len(ru_re.findall(s)) < 2:
-                    continue
-                if s not in seen:
-                    seen.add(s)
-                    samples.append((src_name, s))
-                    picked += 1
-                    if picked >= 7:
-                        break
-        print(f"\n=== Real DB Check ({len(samples)} samples from components_inventory.sqlite3) ===")
-        changed = 0
-        db_ms = 0.0
-        for src_name, s in samples:
-            out, dt = apply_commas(sess, tokenizer, s, threshold=calibrated_th)
-            db_ms += dt
-            if out != s:
-                changed += 1
-                print(f"  [{src_name} | {dt:4.1f} ms]")
-                print(f"    DB : {s}")
-                print(f"    AI : {out}")
-        print(
-            f"Unchanged: {len(samples) - changed}/{len(samples)}, "
-            f"Commas added: {changed}/{len(samples)}, Avg CPU latency: {db_ms / max(1, len(samples)):.1f} ms"
-        )
+@torch.no_grad()
+def validation_score(model, tokenizer, lines, device) -> float:
+    # Prefer precision for automatic insertion. Keep the final test split untouched.
+    model.eval()
+    rng = random.Random(42)
+    tp = fp = fn = 0
+    for start in range(0, len(lines), 16):
+        batch = []
+        for line in lines[start:start + 16]:
+            words, labels = parse_comma_words(line, rng, drop_end_punct=False)
+            words = [w.rstrip(".!?,:;").lower() for w in words]
+            ids, targets, spans = encode_words(tokenizer, words, labels, max_len=96)
+            if len(spans) >= 4:
+                targets[spans[-1][0]] = -100
+                batch.append((ids, targets))
+        if not batch:
+            continue
+        width = max(len(ids) for ids, _ in batch)
+        inputs = torch.tensor([ids + [tokenizer.pad_token_id] * (width - len(ids))
+                               for ids, _ in batch], device=device)
+        gold = torch.tensor([y + [-100] * (width - len(y)) for _, y in batch], device=device)
+        logits, _ = model(inputs, (inputs != tokenizer.pad_token_id).long())
+        pred = logits.softmax(-1)[..., 1] >= 0.95
+        tp += int((pred & (gold == 1)).sum())
+        fp += int((pred & (gold == 0)).sum())
+        fn += int((~pred & (gold == 1)).sum())
+    if not tp + fn:
+        raise ValueError("Validation needs examples with commas")
+    return 5 * tp / (5 * tp + 4 * fp + fn)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=float, default=5.0)
+    parser.add_argument("--steps", type=int, help="Override the time budget with a fixed step count")
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--corpus", type=str, default="tools/checkpoints/ru_modern_corpus.txt")
     parser.add_argument("--vocab-size", type=int, default=8192)
     parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
+    if args.steps is not None and args.steps < 1:
+        parser.error("--steps must be positive")
+    torch.manual_seed(42)
 
     root = Path(__file__).resolve().parents[1]
     out_dir = root / "tools" / "checkpoints"
@@ -401,8 +385,11 @@ def main() -> None:
     corpus_file = root / args.corpus if not Path(args.corpus).is_absolute() else Path(args.corpus)
     all_lines = [l.strip() for l in corpus_file.read_text(encoding="utf-8").splitlines() if l.strip()]
     split = int(len(all_lines) * 0.95)
-    train_lines, holdout_lines = all_lines[:split], all_lines[split:]
-    print(f"Corpus: {len(all_lines)} sentences -> train={len(train_lines)}, unseen holdout={len(holdout_lines)}")
+    validation_start = int(len(all_lines) * 0.94)
+    train_lines = all_lines[:validation_start]
+    validation = all_lines[validation_start:split][:512]
+    holdout_lines = all_lines[split:]
+    print(f"Corpus: train={len(train_lines)}, validation={len(validation)}, test={len(holdout_lines)}")
 
     if args.eval_only:
         vocab_tokens = [l.rstrip("\n") for l in (out_dir / "ru_context_vocab.txt").read_text(encoding="utf-8").splitlines()]
@@ -433,8 +420,21 @@ def main() -> None:
     step = 0
     running_loss = 0.0
 
-    while time.time() < deadline:
-        progress = min(1.0, (time.time() - start) / total_sec)
+    best_score = -1.0
+    best_state = None
+    last_eval = 0
+
+    def evaluate_step():
+        nonlocal best_score, best_state, last_eval
+        last_eval = step
+        score = validation_score(model, tokenizer, validation, device)
+        print(f"step {step}: validation F0.5={score:.4f}")
+        if score > best_score:
+            best_score = score
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    while step < args.steps if args.steps else time.time() < deadline:
+        progress = step / args.steps if args.steps else min(1.0, (time.time() - start) / total_sec)
         lr_scale = min(1.0, (step + 1) / 200.0) * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress)))
         for pg in optimizer.param_groups:
             pg["lr"] = base_lr * lr_scale
@@ -453,7 +453,7 @@ def main() -> None:
         attention_mask = (input_ids != pad_id).long()
         comma_targets = torch.tensor([y + [-100] * (max_l - len(y)) for y in batch_lbls], dtype=torch.long, device=device)
 
-        # Light MLM regularization on 15% of non-special tokens so candidate reranking stays sharp
+        # Light MLM regularization on 12% of non-special tokens so candidate reranking stays sharp
         mlm_inputs = input_ids.clone()
         mlm_targets = torch.full_like(input_ids, -100)
         prob = torch.rand(input_ids.shape, device=device)
@@ -470,7 +470,7 @@ def main() -> None:
                 loss_m = mlm_crit(mlm_logits.view(-1, args.vocab_size), mlm_targets.view(-1))
                 loss = loss + 0.20 * loss_m
         if not torch.isfinite(loss):
-            continue
+            raise FloatingPointError("Non-finite training loss")
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
@@ -483,7 +483,15 @@ def main() -> None:
             elapsed = time.time() - start
             print(f"step {step:5d} | {elapsed:6.1f}s | lr {base_lr * lr_scale:.2e} | loss {avg:.4f}")
 
-    torch.save(model.state_dict(), out_dir / "ru_context_best.pt")
+        if step % 250 == 0:
+            evaluate_step()
+
+    if step != last_eval:
+        evaluate_step()
+    if best_state is None:
+        raise RuntimeError("No training steps completed")
+    model.load_state_dict(best_state)
+    torch.save(best_state, out_dir / "ru_context_best.pt")
     onnx_path = export_onnx_int8(model, out_dir)
     evaluate_cpu(onnx_path, tokenizer, holdout_lines)
 

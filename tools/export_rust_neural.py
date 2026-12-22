@@ -6,12 +6,14 @@ for pure-Rust inference inside memory-log.exe.
 
 from __future__ import annotations
 
+import argparse
+import os
+import re
 import struct
+import subprocess
+import tempfile
 from pathlib import Path
 
-import numpy as np
-import torch
-import zstandard
 
 MAGIC = b"MLRN"
 VERSION = 1
@@ -19,6 +21,8 @@ MAX_POS = 128
 
 
 def write_qmat(buf: bytearray, t: torch.Tensor, max_q: int = 15) -> None:
+    import numpy as np
+
     arr = t.detach().cpu().float().numpy()
     rows, cols = arr.shape
     scales = np.maximum(np.abs(arr).max(axis=1) / float(max_q), 1e-8).astype("<f4")
@@ -33,8 +37,73 @@ def write_f32(buf: bytearray, t: torch.Tensor) -> None:
     buf.extend(arr.tobytes())
 
 
+def evaluate(root: Path, candidate: Path | None = None) -> tuple[int, int, int]:
+    env = os.environ.copy()
+    env.pop("ML_TEST_MODEL", None)
+    if candidate is not None:
+        env["ML_TEST_MODEL"] = str(candidate)
+    env["ML_TEST_CORPUS"] = str(root / "tools/checkpoints/ru_modern_corpus.txt")
+    check = subprocess.run(
+        ["cargo", "test", "--offline", "-p", "ml-neural", "--lib", "--",
+         "--include-ignored", "--nocapture", "--test-threads=1"],
+        env=env, cwd=root, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    print(check.stdout)
+    check.check_returncode()
+    metrics = re.search(r"ML_METRICS (\d+) (\d+) (\d+)", check.stdout)
+    if not metrics:
+        raise RuntimeError("Missing embedded model metrics")
+    return tuple(map(int, metrics.groups()))
+
+
+def spelling() -> tuple[int, int]:
+    check = subprocess.run(
+        ["cargo", "test", "--offline", "-p", "memory-log", "typing::words::tests::spelling_holdout",
+         "--", "--include-ignored", "--nocapture", "--test-threads=1"],
+        cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE,
+        text=True, encoding="utf-8",
+    )
+    print(check.stdout)
+    check.check_returncode()
+    metrics = re.search(r"ML_SPELLING (\d+) (\d+)", check.stdout)
+    if not metrics:
+        raise RuntimeError("Missing spelling metrics")
+    return tuple(map(int, metrics.groups()))
+
+
+def publish(root: Path, out_path: Path, compressed: bytes) -> None:
+    baseline = evaluate(root)
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp:
+        candidate = Path(tmp) / out_path.name
+        candidate.write_bytes(compressed)
+        current = evaluate(root, candidate)
+        if current[0] < baseline[0] or current[1] > baseline[1] or current[2] > baseline[2]:
+            raise RuntimeError(f"Comma regression: {baseline} -> {current}")
+        before = spelling()
+        original = out_path.read_bytes()
+        candidate.replace(out_path)
+        try:
+            after = spelling()
+            if after[0] < before[0] or after[1] > before[1]:
+                raise RuntimeError(f"Spelling regression: {before} -> {after}")
+        except BaseException:
+            candidate.write_bytes(original)
+            candidate.replace(out_path)
+            raise
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true", help="Validate the shipped MLN without exporting")
+    if parser.parse_args().check:
+        evaluate(root)
+        spelling()
+        return
+
+    import torch
+    import zstandard
+
     ckpt_dir = root / "tools" / "checkpoints"
     out_path = root / "app" / "keyboard-model" / "ru_neural.mln"
 
@@ -93,7 +162,7 @@ def main() -> None:
     write_f32(buf, sd["base.cls.predictions.decoder.bias"])
 
     compressed = zstandard.ZstdCompressor(level=19).compress(bytes(buf))
-    out_path.write_bytes(compressed)
+    publish(root, out_path, compressed)
     print(f"Exported {out_path}: {len(compressed) // 1024} KB (raw {len(buf) // 1024} KB)")
 
 

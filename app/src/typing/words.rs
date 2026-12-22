@@ -1,4 +1,4 @@
-use super::Settings;
+use super::{rerank::contextual_choice, Settings};
 use crate::sys_tools::win::fix_keyboard_layout_with_target;
 
 use std::sync::LazyLock;
@@ -260,29 +260,8 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
             if stem != lower && stem != title(stem) {
                 continue;
             }
-            let cands = super::russian::ambiguous_candidates(&lower);
-            if cands.len() < 2 {
-                continue;
-            }
-            let cand_words: Vec<&str> = cands.iter().map(|&(w, _)| w).collect();
             let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
-            let Some(mlm_scores) = super::neural::score_candidates(&word_refs, i, &cand_words)
-            else {
-                continue;
-            };
-            let mut best = (0usize, f32::NEG_INFINITY);
-            let mut second = f32::NEG_INFINITY;
-            for (idx, (&(_, freq), &mlm)) in cands.iter().zip(mlm_scores.iter()).enumerate() {
-                let score = mlm + 0.015 * (freq as f32);
-                if score > best.1 {
-                    second = best.1;
-                    best = (idx, score);
-                } else if score > second {
-                    second = score;
-                }
-            }
-            if best.1 - second >= 1.0 {
-                let chosen = cands[best.0].0;
+            if let Some(chosen) = contextual_choice(&word_refs, i).filter(|s| !is_excluded(cfg, s)) {
                 let mut replaced = if lower == stem {
                     chosen.to_owned()
                 } else {
@@ -295,7 +274,7 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
         }
         if resolved.len() >= 4 {
             let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
-            let commas = super::neural::comma_positions(&word_refs, 0.95);
+            let commas = ml_neural::comma_positions(&word_refs, 0.95);
             for (i, put_comma) in commas.into_iter().enumerate() {
                 if put_comma
                     && !resolved[i].1.is_empty()
@@ -360,7 +339,7 @@ fn try_layout_plus_typo(cfg: &Settings, word: &str) -> Option<Suggestion> {
     {
         return None;
     }
-    let (fixed, auto) = super::russian::best(&decoded_lower)?;
+    let (fixed, auto) = super::rerank::lexical(&decoded_lower)?;
     let no_en_vowels = !lower_en.chars().any(|c| "aeiouy".contains(c));
     if !auto && pure_ascii && !no_en_vowels {
         return None;
@@ -507,7 +486,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
         return replace(case(other), Some(target), valid == Some(false));
     }
     if ru {
-        if let Some((s, auto)) = super::russian::best(&lower).filter(|(s, _)| !excluded(s)) {
+        if let Some((s, auto)) = super::rerank::lexical(&lower).filter(|(s, _)| !excluded(s)) {
             return replace(case(s.to_owned()), None, auto);
         }
     }
@@ -670,6 +649,42 @@ mod tests {
         assert!(suggest(&cfg, "првиет").is_none());
         cfg.caps = false;
         assert!(suggest(&cfg, "пРИВЕТ").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires local RUSpellRU corpus"]
+    fn spelling_holdout() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tools/checkpoints/benchmarks/sage/data/example_data/RUSpellRU");
+        let read = |file| std::fs::read_to_string(dir.join(file)).unwrap().to_lowercase();
+        let src = read("sources.txt");
+        let gold = read("corrections.txt");
+        let mut good = 0;
+        let mut bad = 0;
+        for (a, b) in src.lines().zip(gold.lines()) {
+            let words: Vec<_> = a.split_whitespace().collect();
+            if words.len() != b.split_whitespace().count() { continue; }
+            for (i, (&s, g)) in words.iter().zip(b.split_whitespace()).enumerate() {
+                let ru = |c: char| matches!(c, 'а'..='я'|'ё');
+                if s == g || !s.chars().all(ru) || !g.chars().all(ru)
+                    || !(4..=24).contains(&s.chars().count()) || super::super::russian::contains(s)
+                    || matches!(super::super::rerank::lexical(s), Some((_, true))) { continue; }
+                if let Some(choice) = contextual_choice(&words, i) {
+                    if choice == g { good += 1; } else { bad += 1; }
+                }
+            }
+        }
+        println!("ML_SPELLING {good} {bad}");
+        assert!(good > 0);
+    }
+
+    #[test]
+    fn corrects_multiple_errors_before_the_last_space() {
+        let cfg = Settings::default();
+        for src in ["так двай дообумчм", "так двай дообучим"] {
+            assert_eq!(suggest(&cfg, src).map(|s| s.text).as_deref(), Some("так давай дообучим"));
+        }
+        assert!(suggest(&cfg, "так давай дообучим").is_none());
     }
 
     #[test]
