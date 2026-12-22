@@ -77,7 +77,7 @@ function renderDayTrack(summary, dayChanged) {
   }
 }
 
-$("trackSegments").onkeydown = (event) => {
+document.getElementById("trackSegments").onkeydown = (event) => {
   const track = $("trackSegments");
   const btn = event.target;
   const next = {
