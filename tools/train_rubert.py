@@ -283,8 +283,9 @@ def evaluate_cpu(onnx_path: Path, tokenizer, holdout_lines: list[str]) -> None:
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     rng = random.Random(123)
 
-    # 1. Comma F1 on 500 unseen holdout sentences
-    tp = fp = fn = 0
+    # 1. Comma F1 sweep on 500 unseen holdout sentences
+    thresholds = [0.70, 0.80, 0.85, 0.90, 0.92, 0.95]
+    counts = {th: [0, 0, 0] for th in thresholds}
     latencies: list[float] = []
     for sent in holdout_lines[:500]:
         words, gold = parse_comma_words(sent, rng, drop_end_punct=False)
@@ -302,22 +303,28 @@ def evaluate_cpu(onnx_path: Path, tokenizer, holdout_lines: list[str]) -> None:
         for idx, (pos, _) in enumerate(spans):
             if idx + 1 >= len(spans):
                 continue
-            pred = int(probs[pos] >= 0.70)
             g = gold[idx]
-            if pred == 1 and g == 1:
-                tp += 1
-            elif pred == 1 and g == 0:
-                fp += 1
-            elif pred == 0 and g == 1:
-                fn += 1
-    prec = tp / max(1, tp + fp)
-    rec = tp / max(1, tp + fn)
-    f1 = 2 * prec * rec / max(1e-9, prec + rec)
-    print(
-        f"\n=== Unseen Holdout Comma Metrics (p>=0.70, {len(latencies)} sentences) ===\n"
-        f"  Precision: {prec*100:.2f}%, Recall: {rec*100:.2f}%, F1: {f1*100:.2f}% "
-        f"(TP={tp}, FP={fp}, FN={fn}), Avg CPU latency: {sum(latencies)/len(latencies):.1f} ms"
-    )
+            p = float(probs[pos])
+            for th in thresholds:
+                pred = int(p >= th)
+                if pred == 1 and g == 1:
+                    counts[th][0] += 1
+                elif pred == 1 and g == 0:
+                    counts[th][1] += 1
+                elif pred == 0 and g == 1:
+                    counts[th][2] += 1
+
+    print(f"\n=== Unseen Holdout Comma Sweep ({len(latencies)} sentences, avg {sum(latencies)/len(latencies):.1f} ms) ===")
+    calibrated_th = 0.95
+    for th in thresholds:
+        tp, fp, fn = counts[th]
+        prec = tp / max(1, tp + fp)
+        rec = tp / max(1, tp + fn)
+        f1 = 2 * prec * rec / max(1e-9, prec + rec)
+        print(f"  p>={th:.2f}: Precision={prec*100:5.2f}%, Recall={rec*100:5.2f}%, F1={f1*100:5.2f}% (TP={tp}, FP={fp}, FN={fn})")
+        if prec >= 0.98 and calibrated_th == 0.95:
+            calibrated_th = th
+    print(f"  -> Selected calibrated threshold: p>={calibrated_th:.2f}")
 
     # 2. Contextual candidate disambiguation
     print("\n=== Contextual Candidate Disambiguation (MLM) ===")
@@ -365,7 +372,7 @@ def evaluate_cpu(onnx_path: Path, tokenizer, holdout_lines: list[str]) -> None:
         changed = 0
         db_ms = 0.0
         for src_name, s in samples:
-            out, dt = apply_commas(sess, tokenizer, s, threshold=0.70)
+            out, dt = apply_commas(sess, tokenizer, s, threshold=calibrated_th)
             db_ms += dt
             if out != s:
                 changed += 1
@@ -383,6 +390,7 @@ def main() -> None:
     parser.add_argument("--minutes", type=float, default=5.0)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--corpus", type=str, default="tools/checkpoints/ru_modern_corpus.txt")
+    parser.add_argument("--vocab-size", type=int, default=8192)
     parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
 
@@ -407,7 +415,7 @@ def main() -> None:
 
     orig_tok = AutoTokenizer.from_pretrained(MODEL_NAME)
     base_mlm = AutoModelForMaskedLM.from_pretrained(MODEL_NAME)
-    tokenizer = prune_vocab(base_mlm, orig_tok, train_lines, out_dir, keep=PRUNED_VOCAB)
+    tokenizer = prune_vocab(base_mlm, orig_tok, train_lines, out_dir, keep=args.vocab_size)
     model = RuContextModel(base_mlm).to(device)
     print(f"Pruned RuContextModel parameters: {sum(p.numel() for p in model.parameters()):,}")
 
@@ -459,7 +467,7 @@ def main() -> None:
             loss = comma_crit(comma_logits.view(-1, 2), comma_targets.view(-1))
             if (mlm_targets != -100).any():
                 _, mlm_logits = model(mlm_inputs, attention_mask)
-                loss_m = mlm_crit(mlm_logits.view(-1, PRUNED_VOCAB), mlm_targets.view(-1))
+                loss_m = mlm_crit(mlm_logits.view(-1, args.vocab_size), mlm_targets.view(-1))
                 loss = loss + 0.20 * loss_m
         if not torch.isfinite(loss):
             continue

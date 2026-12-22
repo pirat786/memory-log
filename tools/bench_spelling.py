@@ -177,14 +177,26 @@ def fix_sentence(
         cands = get_candidates(lower, d, sym)
         if not cands:
             continue
-        if reranker is None:
+        if reranker is None or len(cands) < 2:
             best_w = cands[0][0]
         else:
-            scores = reranker.mlm_scores(clean_tokens, idx, [c[0] for c in cands])
-            best_w = max(
-                cands,
-                key=lambda c: scores.get(c[0], -15.0) + 0.015 * c[2] - 2.5 * c[1] + (0.8 if c[3] else 0.0),
-            )[0]
+            s0 = cands[0][2] + (45 if cands[0][3] else 0) - 180 * (cands[0][1] - 1)
+            s1 = cands[1][2] + (45 if cands[1][3] else 0) - 180 * (cands[1][1] - 1)
+            top_single = [
+                c
+                for c in cands
+                if c[1] == cands[0][1]
+                and (s0 - (c[2] + (45 if c[3] else 0) - 180 * (c[1] - 1))) <= 180
+                and len(reranker.wt.encode(c[0]).ids) == 1
+            ]
+            if len(top_single) >= 2 and s0 - s1 <= 180:
+                scores = reranker.mlm_scores(clean_tokens, idx, [c[0] for c in top_single])
+                best_w = max(
+                    top_single,
+                    key=lambda c: scores.get(c[0], -15.0) + 0.015 * c[2] + (0.8 if c[3] else 0.0),
+                )[0]
+            else:
+                best_w = cands[0][0]
         fixed = best_w.capitalize() if core[0].isupper() else best_w
         out_tokens[idx] = raw.replace(core, fixed, 1)
     return " ".join(out_tokens)
