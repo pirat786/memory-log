@@ -2,6 +2,7 @@
 
 mod clip_images;
 mod clip_nav;
+mod clip_watch;
 mod cloud;
 mod collector_loop;
 mod commands;
@@ -70,6 +71,7 @@ pub(crate) mod perf_alloc {
     static GLOBAL: CountingAllocator = CountingAllocator;
 }
 mod tray;
+mod typing;
 mod updater;
 mod week_comparison;
 mod window;
@@ -77,7 +79,7 @@ mod window;
 use std::sync::Arc;
 
 use tauri::{Manager, RunEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{ShortcutState};
 use tauri_plugin_autostart::MacosLauncher;
 
 use crate::state::AppState;
@@ -98,22 +100,14 @@ fn main() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    if shortcut.key == Code::Space {
-                        window::toggle_widget(app);
-                        return;
-                    }
                     let Some(state) = app.try_state::<Arc<AppState>>() else { return };
-                    if shortcut.key == Code::KeyR {
-                        if !state.layout_fix_enabled() {
-                            return;
-                        }
-                        let st = state.inner().clone();
-                        std::thread::spawn(move || sys_tools::fix_selection_or_word_layout(&st.clip_ignore));
-                        return;
+                    match state.typing.action(shortcut) {
+                        Some(0) if state.layout_fix_enabled() => typing::manual(&state),
+                        Some(1) => { window::toggle_widget(app); }
+                        Some(2) => clip_nav::step(app, &state, -1),
+                        Some(3) => clip_nav::step(app, &state, 1),
+                        _ => {}
                     }
-                    // Вниз по списку — к более старым записям, вверх — к новым.
-                    let delta = if shortcut.key == Code::ArrowDown { 1 } else { -1 };
-                    clip_nav::step(app, &state, delta);
                 })
                 .build(),
         )
@@ -143,13 +137,7 @@ fn main() {
                 window::open_pet(app.handle());
             }
 
-            // Ctrl+Alt+стрелки, а не просто Ctrl+стрелки: те нужны текстовым редакторам и браузеру.
-            let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
-            for key in [Code::ArrowDown, Code::ArrowUp, Code::Space, Code::KeyR] {
-                if let Err(e) = app.global_shortcut().register(Shortcut::new(mods, key)) {
-                    log::info(&format!("не удалось занять сочетание клавиш для листания буфера: {e}"));
-                }
-            }
+            typing::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -215,6 +203,9 @@ fn main() {
             commands::pet_context,
             commands::quick_drop,
             commands::quick_drop_cancel,
+            typing::typing_license,
+            commands::database_usage,
+            commands::clear_data_group,
             commands::get_layout_fix,
             commands::set_layout_fix,
         ])

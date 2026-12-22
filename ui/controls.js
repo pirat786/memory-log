@@ -244,6 +244,10 @@ async function renderComparison() {
     }
     target.replaceChildren(dates, comparisonTable(t("compare.total"), [
       row(t("hero.caption"), week.active_secs, previous.active_secs),
+      row(t("compare.focus"), week.longest_focus_secs, previous.longest_focus_secs),
+      row(t("compare.away"), week.away_secs, previous.away_secs),
+      [t("compare.switches"), String(week.switches), String(previous.switches),
+        (week.switches - previous.switches).toLocaleString(I18N.locale, { signDisplay: "exceptZero" })],
     ]));
     const categories = entries(week.categories, previous.categories, categoryName);
     const apps = entries(week.apps, previous.apps, appName);

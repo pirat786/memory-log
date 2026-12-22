@@ -30,6 +30,27 @@ for your personal devices.
   Adding a language takes one file, see [ui/i18n/README.md](ui/i18n/README.md).
 - Export a day to CSV, "forget the last 10 minutes", start with Windows.
 
+## Layout and spelling
+
+Use the single auto-correction toggle in General settings. Changes apply immediately.
+After a short typing pause, obvious layout errors and typos are corrected locally.
+Ctrl+Alt+R acts on a selection or the last word. Requires Edit, RichEdit or a compatible
+Windows UI Automation text field. Password fields and excluded apps are skipped.
+
+Spelling correction uses the Russian subset of [wordfreq](https://github.com/rspeer/wordfreq)
+and ranks candidates by word frequency and edit type. A separate list protects English words
+from accidental layout conversion. Windows language packs provide additional suggestions. After a pause, the app checks up to eight Russian
+words within the last 64 characters. Hyphenated forms are checked against [OpenCorpora](https://opencorpora.org/).
+See [sources and licenses](app/keyboard-model/NOTICE).
+
+### Testing autocorrection on Windows
+
+Run `./tools/train_typing.ps1` in PowerShell. The trainer generates synthetic errors and
+calibrates additional corrections on dictionary words, with a separate holdout split.
+Tests type into a private Windows Edit control without using user input. Failed checks
+restore the previous model. The same data reproduces the same result. Rebuild the desktop
+app to embed new weights.
+
 ## Download
 
 Get `memory-log.exe` from the [Releases](../../releases) page and run it. Windows may show a SmartScreen

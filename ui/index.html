@@ -156,6 +156,7 @@
                 <option value="text" data-i18n="clip.kind.text"></option>
                 <option value="links" data-i18n="clip.kind.links"></option>
                 <option value="images" data-i18n="clip.kind.images"></option>
+                <option value="pinned" data-i18n="clip.pinned"></option>
               </select>
             </div>
             <div class="note-row">
@@ -266,11 +267,8 @@
             <input id="widgetToggle" type="checkbox">
           </label>
           <label class="setting-row">
-            <span>
-              <span data-i18n="settings.layout_fix"></span>
-              <span class="muted small-text" style="display:block" data-i18n="settings.layout_fix_hint"></span>
-            </span>
-            <input id="layoutFixToggle" type="checkbox">
+            <span data-i18n="settings.layout_fix"></span>
+            <input id="layoutFixToggle" type="checkbox" disabled>
           </label>
         </section>
         <section class="settings-card" aria-labelledby="recordingTitle">
@@ -307,6 +305,16 @@
         </section>
         <section class="settings-card" aria-labelledby="dataTitle">
           <h2 id="dataTitle" data-i18n="settings.data"></h2>
+          <p class="muted small-text" id="databaseUsage"></p>
+          <form id="cleanupForm" class="setting-row">
+            <select id="cleanupGroup" aria-labelledby="dataTitle">
+              <option value="text" data-i18n="data.text"></option>
+              <option value="images" data-i18n="data.images"></option>
+              <option value="metrics" data-i18n="data.metrics"></option>
+              <option value="pins" data-i18n="clip.pinned"></option>
+            </select>
+            <button type="submit" class="danger" data-i18n="record.delete"></button>
+          </form>
           <button id="forget" class="danger" data-i18n="tools.forget"></button>
           <form id="deletePeriod" class="setting-row delete-period">
             <label><span data-i18n="record.from"></span><input id="deleteFrom" type="date" required></label>
@@ -349,6 +357,10 @@
           <p class="muted small-text" data-i18n="settings.sections_note"></p>
           <div id="sectionToggles" class="section-toggles"></div>
         </section>
+        <details id="dataLicenses" class="muted small-text">
+          <summary data-i18n="settings.licenses"></summary>
+          <pre id="typingLicense"></pre>
+        </details>
         <section id="updateSettings" class="settings-card" aria-labelledby="updateTitle" hidden>
           <h2 id="updateTitle" tabindex="-1" data-i18n="update.title"></h2>
           <p id="updateStatus" class="muted" role="status"></p>
@@ -429,6 +441,7 @@
   <script src="updater.js"></script>
   <script src="system.js"></script>
   <script src="history.js"></script>
+  <script src="typing.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

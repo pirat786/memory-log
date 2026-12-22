@@ -428,7 +428,7 @@ function renderHistory() {
       dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
       dlg.addEventListener("close", () => { dlgImg.src = ""; });
     }
-    const visibleImages = (kind === "text" || kind === "links")
+    const visibleImages = (kind === "text" || kind === "links" || kind === "pinned")
       ? []
       : activeImages.filter((img) => globalMode || matches(q, appName(img.app), `${img.width}x${img.height}`));
     const imageGrid = visibleImages.length ? el("div", "clip-images-grid") : null;
@@ -481,7 +481,9 @@ function renderHistory() {
     if (!Array.isArray(pinned)) pinned = [];
     const pinnedSet = new Set(pinned.map((p) => p.text));
     const savePinned = (next) => localStorage.setItem("pinnedClips", JSON.stringify(next));
-    const combined = kind === "images" ? [] : (globalMode
+    const combined = kind === "images" ? [] : kind === "pinned"
+      ? pinned.filter((c) => matches(q, appName(c.app), c.text)).map((c) => ({ ...c, pinned: true }))
+      : (globalMode
       ? activeClips.map((c) => ({ ...c, pinned: pinnedSet.has(c.text) }))
       : [
           ...pinned.map((c) => ({ ...c, pinned: true })),

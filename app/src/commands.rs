@@ -359,14 +359,29 @@ pub fn pet_move(app: AppHandle, x: i32, y: i32) {
 }
 
 #[tauri::command]
+pub fn database_usage(state: Shared) -> Result<(u64, u64), String> {
+    state.storage.lock().map_err(|e| e.to_string())?.space_usage().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_data_group(state: Shared<'_>, group: String) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = state.storage.lock().map_err(|e| e.to_string())?;
+        storage.clear_group(&group).map_err(|e| e.to_string())?;
+        state.clipboard_config_version.fetch_add(1, Ordering::Release);
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn get_layout_fix(state: Shared) -> bool {
     state.layout_fix_enabled()
 }
 
 #[tauri::command]
-pub fn set_layout_fix(state: Shared, enabled: bool) -> bool {
-    state.set_layout_fix_enabled(enabled);
-    enabled
+pub async fn set_layout_fix(app: AppHandle, state: Shared<'_>, enabled: bool) -> Result<bool, String> {
+    crate::typing::toggle(&app, &state, enabled)
 }
 
 #[tauri::command]

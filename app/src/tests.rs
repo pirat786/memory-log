@@ -35,23 +35,26 @@ mod week_comparison {
         let monday = NaiveDate::from_ymd_opt(2026, 11, 9).unwrap();
         let workday = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
         let goals = [Goal { category: Category::Work, limit_mins: 120 }];
-        let totals = aggregate(monday, now, Some((workday(9), workday(18))), &goals, |date| {
+        let totals = aggregate(monday, now, Some((workday(9), workday(18))), &goals, |from, _| {
+            let date = chrono::DateTime::from_timestamp(from, 0).unwrap().with_timezone(&Local).date_naive();
             if date.weekday() == chrono::Weekday::Tue {
-                return Ok(vec![]);
+                return Ok((vec![], 0));
             }
-            Ok(vec![Session {
+            Ok((vec![Session {
                 start: timestamp(date, workday(8)),
                 end: timestamp(date, workday(12)),
                 app: "editor".into(),
                 title: "Document".into(),
                 category: Category::Work,
                 url: None,
-            }])
+            }], 60))
         })
         .unwrap();
         assert_eq!(totals.through, "2026-11-11");
         assert_eq!(totals.active_secs, 4 * 3600);
         assert_eq!(totals.recorded_days, 2);
+        assert_eq!(totals.away_secs, 120);
+        assert_eq!(totals.longest_focus_secs, 3 * 3600);
         assert_eq!(totals.goals_met[&Category::Work], 1);
     }
 }
@@ -1053,13 +1056,15 @@ mod state_widget {
         assert!(!state2.pet_enabled());
         state2.set_pet_enabled(true);
         assert!(state2.pet_enabled());
+        assert!(!state2.layout_fix_enabled());
+        state2.set_layout_fix_enabled(true).unwrap();
         assert!(state2.layout_fix_enabled());
-        state2.set_layout_fix_enabled(false);
+        state2.set_layout_fix_enabled(false).unwrap();
         assert!(!state2.layout_fix_enabled());
         let state3 = AppState::open(&db_path, None).unwrap();
         assert!(state3.pet_enabled());
         assert!(!state3.layout_fix_enabled());
-        state3.set_layout_fix_enabled(true);
+        state3.set_layout_fix_enabled(true).unwrap();
         assert!(AppState::open(&db_path, None).unwrap().layout_fix_enabled());
 
         let _ = fs::remove_dir_all(&dir);

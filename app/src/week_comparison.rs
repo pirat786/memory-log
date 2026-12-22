@@ -11,6 +11,9 @@ pub struct WeekTotals {
     from: String,
     pub(crate) through: String,
     pub(crate) active_secs: i64,
+    pub(crate) away_secs: i64,
+    pub(crate) switches: u32,
+    pub(crate) longest_focus_secs: i64,
     pub(crate) recorded_days: u32,
     categories: HashMap<Category, i64>,
     apps: HashMap<String, i64>,
@@ -35,7 +38,7 @@ pub(crate) fn aggregate(
     now: DateTime<Local>,
     hours: Option<(NaiveTime, NaiveTime)>,
     goals: &[Goal],
-    load_day: impl Fn(NaiveDate) -> Result<Vec<Session>, String>,
+    load_day: impl Fn(i64, i64) -> Result<(Vec<Session>, i64), String>,
 ) -> Result<WeekTotals, String> {
     let offset = now.weekday().num_days_from_monday();
     let through = start + Duration::days(offset.into());
@@ -57,7 +60,18 @@ pub(crate) fn aggregate(
             continue;
         }
         let mut daily = HashMap::new();
-        for session in load_day(date)? {
+        let (mut sessions, away) = load_day(from, to)?;
+        totals.away_secs += away;
+        sessions.retain_mut(|s| {
+            s.start = s.start.max(from);
+            s.end = s.end.min(to);
+            s.end > s.start
+        });
+        if let Some(rhythm) = ml_core::stats::rhythm(&sessions) {
+            totals.switches += rhythm.switches;
+            totals.longest_focus_secs = totals.longest_focus_secs.max(rhythm.longest_focus_secs);
+        }
+        for session in sessions {
             let seconds = session.end.min(to) - session.start.max(from);
             if seconds > 0 {
                 totals.active_secs += seconds;
@@ -93,7 +107,20 @@ pub fn compare(state: &AppState, work_hours: Option<[u32; 2]>) -> Result<WeekCom
     let monday = today - Duration::days(offset.into());
     let st = state.storage.lock().map_err(|e| e.to_string())?;
     let goals = st.goals().map_err(|e| e.to_string())?;
-    let load = |date| state.sessions_for_day(&st, date).map_err(|e| e.to_string());
+    let from = ml_core::time::day_bounds(monday - Duration::days(7)).0;
+    let to = ml_core::time::day_bounds(today).1;
+    let gap = ml_core::sessions::MAX_GAP_SECS;
+    let events = st.activity_between(from-gap, to+gap).map_err(|e| e.to_string())?;
+    let overrides = st.category_overrides(from, to).map_err(|e| e.to_string())?;
+    drop(st);
+    let load = |start, end| {
+        let lo = events.partition_point(|e| e.timestamp() < start-gap);
+        let hi = events.partition_point(|e| e.timestamp() < end+gap);
+        let (mut sessions, away) = ml_core::sessions::sessionize_with_away(
+            &events[lo..hi], &state.categorizer, (start, end));
+        ml_core::categorize::apply_overrides(&mut sessions, &overrides);
+        Ok((sessions, away))
+    };
     Ok(WeekComparison {
         current: aggregate(monday, now, hours, &goals, load)?,
         previous: aggregate(monday - Duration::days(7), now, hours, &goals, load)?,

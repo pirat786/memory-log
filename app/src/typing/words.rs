@@ -1,0 +1,523 @@
+use super::Settings;
+use crate::sys_tools::win::fix_keyboard_layout_with_target;
+
+use std::sync::LazyLock;
+
+// Protect real English words from automatic layout conversion.
+fn is_english(word: &str) -> bool {
+    const WORDS: &str = include_str!("../../keyboard-model/words.txt");
+    static INDEX: LazyLock<std::collections::HashSet<&str>> = LazyLock::new(|| WORDS.lines().collect());
+    INDEX.contains(word)
+}
+
+pub(super) struct Suggestion {
+    pub text: String,
+    pub language: Option<bool>,
+    pub automatic: bool,
+}
+
+pub(super) const SPACES: [char; 3] = [' ', '\u{a0}', '\u{202f}'];
+const EN_RU_PUNCT: &str = "[];',.`{}:\"<>~";
+
+fn is_en_ru_layout_word(word: &str) -> bool {
+    let mut has_alpha = false;
+    for c in word.chars() {
+        if c.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if !EN_RU_PUNCT.contains(c) {
+            return false;
+        }
+    }
+    if !has_alpha {
+        return false;
+    }
+    let lower = word.to_ascii_lowercase();
+    if lower.bytes().all(|b| b.is_ascii_lowercase()) && lower.len() > 1 && is_english(&lower) {
+        return false;
+    }
+    let decoded = fix_keyboard_layout_with_target(word).0.to_lowercase();
+    decoded.chars().all(|c| matches!(c, 'а'..='я' | 'ё')) && super::russian::contains(&decoded)
+}
+
+// An isolated "yt" is ambiguous. Include short words only next to a
+// confidently decoded word, stopping at real English or unrelated text.
+fn layout_span(text: &str) -> Option<&str> {
+    let mut end = text.len();
+    let mut strong = 0;
+    let mut unknown = false;
+    let mut accepted = None;
+    let mut count = 0;
+    while end > 0 && count < 12 {
+        let token = text[..end].split_whitespace().next_back()?;
+        if !text[..end].ends_with(token) {
+            break;
+        }
+        let lower = token.to_ascii_lowercase();
+        if !lower
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || EN_RU_PUNCT.contains(c))
+            || (lower.len() > 1 && is_english(&lower))
+        {
+            break;
+        }
+        let decoded = fix_keyboard_layout_with_target(&lower).0.to_lowercase();
+        if super::russian::contains(&decoded) {
+            strong += usize::from(
+                token.len() >= 5
+                    || (token.len() >= 4 && token.chars().any(|c| EN_RU_PUNCT.contains(c))),
+            );
+        } else if !unknown
+            && token.len() >= 6
+            && lower.bytes().all(|c| c.is_ascii_lowercase())
+            && super::russian::rarest_trigram(&decoded.chars().collect::<Vec<_>>()) >= 2
+        {
+            unknown = true;
+        } else {
+            break;
+        }
+        count += 1;
+        let start = end - token.len();
+        if count > 1 && strong >= if unknown { 2 } else { 1 } {
+            accepted = Some(&text[start..]);
+        }
+        end = text[..start].trim_end_matches(SPACES).len();
+        if end == start {
+            break;
+        }
+    }
+    accepted
+}
+
+pub(super) fn suffix(context: &str) -> Option<&str> {
+    let base = context.trim_end_matches(SPACES);
+    let trimmed = if base
+        .split_whitespace()
+        .next_back()
+        .is_some_and(is_en_ru_layout_word)
+    {
+        base
+    } else {
+        base.trim_end_matches(['!', '?', '.'])
+    };
+    let word = layout_span(trimmed).or_else(|| trimmed.split_whitespace().next_back())?;
+    if !trimmed.ends_with(word) {
+        return None;
+    }
+    Some(&context[trimmed.len() - word.len()..])
+}
+
+fn russian_token(token: &str) -> bool {
+    let core = token.trim_end_matches(['.', '!', '?', ',', ':', ';']);
+    !core.is_empty()
+        && core
+            .chars()
+            .all(|c| matches!(c, 'а'..='я' | 'ё' | 'А'..='Я' | 'Ё' | '-'))
+}
+
+// A burst may contain several completed words before the first idle event.
+pub(super) fn automatic_suffix(context: &str, cropped: bool) -> Option<&str> {
+    let mut end = context.trim_end_matches(SPACES).len();
+    let mut start = end;
+    for _ in 0..8 {
+        let Some(token) = context[..end].split_whitespace().next_back() else {
+            break;
+        };
+        if !context[..end].ends_with(token) || !russian_token(token) || (cropped && token.len() == end) {
+            break;
+        }
+        start = end - token.len();
+        end = context[..start].trim_end_matches(SPACES).len();
+        if start == end {
+            break;
+        }
+    }
+    if start < context.trim_end_matches(SPACES).len() {
+        let prefix = context[..start].trim_end_matches(SPACES);
+        if let Some(span) = layout_span(prefix) {
+            if !cropped || span.len() < prefix.len() {
+                start = prefix.len() - span.len();
+            }
+        }
+        Some(&context[start..])
+    } else {
+        suffix(context)
+    }
+}
+
+fn title(word: &str) -> String {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase())
+}
+
+fn caps(word: &str) -> Option<String> {
+    let mut chars = word.chars();
+    (word.chars().count() >= 4 && chars.next()?.is_lowercase() && chars.all(char::is_uppercase))
+        .then(|| title(word))
+}
+
+fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
+    let mut output = String::with_capacity(text.len());
+    let mut tokens = text.split_inclusive(SPACES).peekable();
+    let mut parts = Vec::new();
+    let mut noisy = false;
+    while let Some(part) = tokens.next() {
+        let token = part.trim_end_matches(SPACES);
+        if ml_core::privacy::looks_like_secret(token) {
+            return None;
+        }
+        let lower = token.to_lowercase();
+        if cfg.spelling && (token == lower || token == title(token)) {
+            if let Some(next) = tokens.peek() {
+                let tail = next
+                    .trim_end_matches(SPACES)
+                    .trim_end_matches(['.', '!', '?', ',', ':', ';']);
+                if let Some(form) = super::russian::compound(&lower, tail) {
+                    let fixed = if lower == token {
+                        form.to_owned()
+                    } else {
+                        title(form)
+                    };
+                    parts.push((token, &next[tail.len()..], Some(fixed)));
+                    tokens.next();
+                    noisy = true;
+                    continue;
+                }
+            }
+        }
+        let fixed = suggest(cfg, token)
+            .filter(|s| s.automatic && s.language.is_none())
+            .map(|s| s.text);
+        noisy |= fixed.is_some();
+        parts.push((token, &part[token.len()..], fixed));
+    }
+    for (token, space, fixed) in parts {
+        let mut value = fixed;
+        if cfg.spelling && noisy && value.is_none() && !space.is_empty() {
+            let lower = token.to_lowercase();
+            if token == lower || token == title(token) {
+                if let Some(form) = super::russian::insertion(&lower) {
+                    value = Some(if lower == token {
+                        form.to_owned()
+                    } else {
+                        title(form)
+                    });
+                }
+            }
+        }
+        output.push_str(value.as_deref().unwrap_or(token));
+        output.push_str(space);
+    }
+    (output != text).then_some(Suggestion {
+        text: output,
+        language: None,
+        automatic: true,
+    })
+}
+
+pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
+    if word.is_empty() || word.len() > 256 {
+        return None;
+    }
+    if !word.contains(char::is_whitespace) && word.chars().count() >= 4 && is_en_ru_layout_word(word) {
+        let lower = word.to_lowercase();
+        let excluded = cfg
+            .exceptions
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|x| x.to_lowercase() == lower);
+        if !excluded {
+            let (fixed, _) = fix_keyboard_layout_with_target(word);
+            let fixed_lower = fixed.to_lowercase();
+            if !cfg
+                .exceptions
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .any(|x| x.to_lowercase() == fixed_lower)
+            {
+                return Some(Suggestion {
+                    text: fixed,
+                    language: Some(true),
+                    automatic: true,
+                });
+            }
+        }
+    }
+    let body = word
+        .trim_start_matches(['«', '“', '('])
+        .trim_end_matches(['.', ',', '!', '?', ':', ';', '»', '”', ')']);
+    let keep_trailing_dot = word.contains(char::is_whitespace)
+        && word
+            .split_whitespace()
+            .next_back()
+            .is_some_and(is_en_ru_layout_word);
+    if body != word && !body.is_empty() && !keep_trailing_dot {
+        let start = word.find(body)?;
+        let mut result = suggest(cfg, body)?;
+        result.text = format!("{}{}{}", &word[..start], result.text, &word[start + body.len()..]);
+        return Some(result);
+    }
+    if word.contains(char::is_whitespace) {
+        if word.split_whitespace().any(|token| {
+            cfg.exceptions
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .any(|s| s.to_lowercase() == token.to_lowercase())
+        }) {
+            return None;
+        }
+        if word.split_whitespace().all(russian_token)
+            && word.chars().all(|c| !c.is_whitespace() || SPACES.contains(&c))
+        {
+            return russian_phrase(cfg, word);
+        }
+        if let Some(index) = word.find(|c: char| matches!(c, 'а'..='я'|'А'..='Я'|'ё'|'Ё')) {
+            let prefix = word[..index].trim_end_matches(SPACES);
+            let tail = &word[index..];
+            if prefix.is_empty()
+                || prefix.len() == index
+                || layout_span(prefix)? != prefix
+                || !tail.split_whitespace().all(russian_token)
+                || word.chars().any(|c| c.is_whitespace() && !SPACES.contains(&c))
+            {
+                return None;
+            }
+            let mut text = fix_keyboard_layout_with_target(prefix).0;
+            text.push_str(&word[prefix.len()..index]);
+            let fixed = russian_phrase(cfg, tail);
+            text.push_str(fixed.as_ref().map_or(tail, |s| s.text.as_str()));
+            return Some(Suggestion {
+                text,
+                language: None,
+                automatic: true,
+            });
+        }
+        if layout_span(word)? != word {
+            return None;
+        }
+        return Some(Suggestion {
+            text: fix_keyboard_layout_with_target(word).0,
+            language: Some(true),
+            automatic: true,
+        });
+    }
+    let lower = word.to_lowercase();
+    let excluded = |s: &str| {
+        cfg.exceptions
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|x| x.to_lowercase() == s)
+    };
+    if excluded(&lower) {
+        return None;
+    }
+    let replace = |text, language, automatic| {
+        Some(Suggestion {
+            text,
+            language,
+            automatic,
+        })
+    };
+    for line in cfg.snippets.lines() {
+        if let Some((key, value)) = line.trim().split_once('=') {
+            if key == word && value.trim() != word {
+                return replace(value.trim().to_owned(), None, true);
+            }
+        }
+    }
+    let ru = lower.chars().all(|c| matches!(c, 'а'..='я' | 'ё'));
+    if !ru && !lower.chars().all(|c| c.is_ascii_lowercase()) {
+        // Several Russian letters share keys with English punctuation.
+        if lower
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || EN_RU_PUNCT.contains(c))
+        {
+            let (fixed, _) = fix_keyboard_layout_with_target(word);
+            if fixed.chars().count() >= 4
+                && super::russian::contains(&fixed.to_lowercase())
+                && !excluded(&fixed.to_lowercase())
+            {
+                return replace(fixed, Some(true), true);
+            }
+        }
+        return None;
+    }
+    if cfg.caps {
+        if let Some(fixed) = caps(word) {
+            return replace(fixed, None, true);
+        }
+    }
+    if lower.chars().count() < 3 || (word != lower && word != title(word)) {
+        return None;
+    }
+    let (other, target) = fix_keyboard_layout_with_target(&lower);
+    let case = |s: String| if word != lower { title(&s) } else { s };
+    if (ru && super::russian::contains(&lower)) || (!ru && is_english(&lower)) {
+        return None;
+    }
+    if ((ru && is_english(&other)) || (!ru && super::russian::contains(&other))) && !excluded(&other) {
+        return replace(case(other), Some(target), true);
+    }
+    if !cfg.spelling || lower.chars().count() < 4 {
+        return None;
+    }
+    let (valid, candidate) = system_check(&lower, ru);
+    if valid == Some(true) {
+        return None;
+    }
+    if !excluded(&other)
+        && other.chars().all(char::is_alphabetic)
+        && system_check(&other, !ru).0 == Some(true)
+    {
+        return replace(case(other), Some(target), valid == Some(false));
+    }
+    if ru {
+        if let Some((s, auto)) = super::russian::best(&lower).filter(|(s, _)| !excluded(s)) {
+            return replace(case(s.to_owned()), None, auto);
+        }
+    }
+    // Only Russian spelling is corrected. Latin input is checked for wrong layout above.
+    if !ru {
+        return None;
+    }
+    let fixed = candidate?;
+    if fixed == lower || excluded(&fixed) || !fixed.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    replace(case(fixed), None, false)
+}
+
+#[cfg(not(windows))]
+fn system_check(_: &str, _: bool) -> (Option<bool>, Option<String>) {
+    (None, None)
+}
+
+#[cfg(windows)]
+fn system_check(word: &str, ru: bool) -> (Option<bool>, Option<String>) {
+    use windows::core::{w, HSTRING, PWSTR};
+    use windows::Win32::Globalization::{ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory};
+    use windows::Win32::System::Com::*;
+    thread_local! {
+        static CHECKERS: [Option<ISpellChecker>; 2] = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let factory: Option<ISpellCheckerFactory> =
+                CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok();
+            [w!("en-US"), w!("ru-RU")].map(|lang| factory.as_ref()?.CreateSpellChecker(lang).ok())
+        };
+    }
+    CHECKERS
+        .with(|items| unsafe {
+            let checker = items[ru as usize].as_ref()?;
+            let word = HSTRING::from(word);
+            let mut error = None;
+            checker.Check(&word).ok()?.Next(&mut error).ok().ok()?;
+            if error.is_none() {
+                return Some((Some(true), None));
+            }
+            let mut out = [PWSTR::null()];
+            if let Ok(list) = checker.Suggest(&word) {
+                let _ = list.Next(&mut out, None);
+            }
+            let suggestion = if !out[0].is_null() {
+                let s = out[0].to_string().ok();
+                CoTaskMemFree(Some(out[0].0.cast()));
+                s
+            } else {
+                None
+            };
+            Some((Some(false), suggestion))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn russian_burst_boundaries() {
+        let cfg = Settings::default();
+        for word in [
+            "чо",
+            "ме",
+            "я чо то думаю",
+            "это ме еще",
+            "покажи ме",
+            "покажи мне еще",
+        ] {
+            assert!(suggest(&cfg, word).is_none(), "{word}");
+        }
+        assert_eq!(automatic_suffix("пкажи\nкак дела", false), Some("как дела"));
+        assert_eq!(automatic_suffix("кажи как дела", true), Some("как дела"));
+        assert_eq!(
+            automatic_suffix("https://test.ru пкажи еще", false),
+            Some("пкажи еще")
+        );
+        assert_eq!(
+            suggest(&cfg, "Пкажи\u{a0}чо нибуд еще").unwrap().text,
+            "Покажи\u{a0}что-нибудь еще"
+        );
+    }
+    #[test]
+    fn conservative_layout_and_case() {
+        let mut cfg = Settings::default();
+        for (src, dst) in [
+            ("Ghbdtn", "Привет"),
+            ("руддщ", "hello"),
+            ("пРИВЕТ", "Привет"),
+            ("hELLO", "Hello"),
+        ] {
+            assert_eq!(suggest(&cfg, src).unwrap().text, dst);
+        }
+        for word in [
+            "github",
+            "API",
+            "iPhone",
+            "ПРИВЕТ",
+            "https://ghbdtn",
+            "test_10",
+            "abcЯ",
+            "a@b.ru",
+        ] {
+            assert!(suggest(&cfg, word).is_none());
+        }
+        cfg.exceptions = "GHBDTN".into();
+        assert!(suggest(&cfg, "ghbdtn").is_none());
+        cfg.snippets = "brb=be right back".into();
+        assert_eq!(suggest(&cfg, "brb").unwrap().text, "be right back");
+    }
+    #[test]
+    fn russian_corrections_and_opt_out() {
+        let mut cfg = Settings::default();
+        for (src, dst) in [
+            ("Првиет", "Привет"),
+            ("Првиет!", "Привет!"),
+            ("rjvgm.nth", "компьютер"),
+            ("Спосибо", "Спасибо"),
+            ("пожалуста", "пожалуйста"),
+            ("правиьность", "правильность"),
+            ("зделать", "сделать"),
+            ("ghjdthrf", "проверка"),
+            ("hf,jnf.", "работаю"),
+            ("pyf.", "знаю"),
+            ("levf.", "думаю"),
+            ("ltkf.", "делаю"),
+            (":bpym", "Жизнь"),
+            ("<eltn", "Будет"),
+            ("z pyf.", "я знаю"),
+        ] {
+            assert_eq!(suggest(&cfg, src).map(|s| s.text), Some(dst.to_string()), "{src}");
+        }
+        assert_eq!(suffix("hf,jnf."), Some("hf,jnf."));
+        assert_eq!(suffix("z pyf."), Some("z pyf."));
+        assert_eq!(
+            suggest(&cfg, "d fynbuhfdbnb gjxtve nj yt hf,jnftn b")
+                .map(|s| s.text),
+            Some("в антигравити почему то не работает и".to_string())
+        );
+        for word in ["hello.", "world."] {
+            assert!(suggest(&cfg, word).is_none(), "{word}");
+        }
+        cfg.spelling = false;
+        assert!(suggest(&cfg, "првиет").is_none());
+        cfg.caps = false;
+        assert!(suggest(&cfg, "пРИВЕТ").is_none());
+    }
+}

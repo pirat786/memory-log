@@ -662,6 +662,26 @@ impl Storage {
         Ok(())
     }
 
+    pub fn clear_group(&self, group: &str) -> Result<()> {
+        let sql = match group {
+            "text" => "DELETE FROM clipboard",
+            "images" => "DELETE FROM clipboard_images",
+            "metrics" => "DELETE FROM system_samples; DELETE FROM proc_samples",
+            _ => return Err(rusqlite::Error::InvalidQuery.into()),
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn space_usage(&self) -> Result<(u64, u64)> {
+        let page_size: u64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let pages: u64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let free: u64 = self.conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok((page_size * pages, page_size * free))
+    }
+
     /// Чистка старых подробных данных, чтобы база не росла бесконечно.
     pub fn prune(&self, system_before: Timestamp, procs_before: Timestamp) -> Result<()> {
         self.conn.execute("DELETE FROM clipboard WHERE ts < ?1", params![procs_before])?;
@@ -687,6 +707,22 @@ mod tests {
 
     fn sample(ts: i64, app: &str, title: &str) -> Sample {
         Sample { ts, app: app.into(), title: title.into(), idle_secs: 0, url: None }
+    }
+
+    #[test]
+    fn group_cleanup_is_scoped() {
+        let st = Storage::open_in_memory().unwrap();
+        st.insert_sample(&sample(10, "a", "window")).unwrap();
+        st.insert_clip(&ClipEntry { ts: 10, app: "a".into(), text: "example".into() }).unwrap();
+        assert!(st.clear_group("samples").is_err());
+        st.clear_group("metrics").unwrap();
+        st.clear_group("images").unwrap();
+        assert_eq!(st.recent_clips(10).unwrap().len(), 1);
+        st.clear_group("text").unwrap();
+        assert!(st.recent_clips(10).unwrap().is_empty());
+        assert_eq!(st.activity_between(0,20).unwrap().len(), 1);
+        let (total, free) = st.space_usage().unwrap();
+        assert!(total > free);
     }
 
     #[test]

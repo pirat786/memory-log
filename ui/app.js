@@ -206,6 +206,7 @@ function setView(view) {
   $("dateNav").hidden = view === "settings";
   if (syncInfo) updateDeviceControls();
   if (previousScope !== currentDeviceScope()) guarded(render);
+  if (view === "settings") guarded(refreshDatabaseUsage);
   if (view === "system") {
     guarded(refreshLiveSystem);
     if (!junkCategories.length) renderJunkList();
@@ -371,7 +372,9 @@ async function render() {
   clipData = s.clips;
   bookmarksData = s.bookmarks;
   downloadsData = s.downloads;
-  clipImages = scope === "local" ? await invoke("clip_images_for_day", { date: iso(current) }) : [];
+  const images = scope === "local" ? await invoke("clip_images_for_day", { date }) : [];
+  if (request !== renderRequest) return;
+  clipImages = images;
   renderDeviceOverview(scope, devices);
   if (scope !== "all") renderDayTrack(s, dayChanged);
   renderHistory();
@@ -731,9 +734,6 @@ async function start() {
     $("widgetToggle").checked = open;
     localStorage.removeItem("widgetEnabled");
   };
-  $("layoutFixToggle").onchange = async (e) => {
-    await invoke("set_layout_fix", { enabled: e.target.checked });
-  };
   window.__TAURI__?.event?.listen("widget-state", (e) => {
     $("widgetToggle").checked = Boolean(e.payload);
   });
@@ -745,7 +745,7 @@ async function start() {
   void initAppUpdates();
   setTab("windows");
   await guarded(async () => { $("autostart").checked = await invoke("get_autostart"); });
-  await guarded(async () => { $("layoutFixToggle").checked = await invoke("get_layout_fix"); });
+  await guarded(initTyping);
   await guarded(async () => {
     $("idleMinutes").value = await invoke("get_idle_minutes");
     $("idleMinutes").disabled = false;
@@ -759,9 +759,11 @@ async function start() {
 }
 
 start();
-function refreshVisible() {
+function refreshVisible(event) {
   if (document.hidden) return;
-  guarded(render);
+  // Keep the rendered local historical day until navigation, a mutation or a visibility change.
+  if (event || followToday || iso(current) === iso(new Date()) || currentDeviceScope() !== "local" ||
+      renderedDate !== iso(current) || !lastDaySummary) guarded(render);
   guarded(refreshStatus);
   if (activeView !== "settings") guarded(refreshSync);
 }

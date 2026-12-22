@@ -53,137 +53,6 @@ mod win {
         Ok(())
     }
 
-    fn send_keys(events: &[(u16, bool)]) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LEFT,
-        };
-        let inputs: Vec<INPUT> = events
-            .iter()
-            .map(|&(vk, up)| {
-                let mut flags = KEYBD_EVENT_FLAGS(0);
-                if up {
-                    flags |= KEYEVENTF_KEYUP;
-                }
-                if vk == VK_LEFT.0 {
-                    flags |= KEYEVENTF_EXTENDEDKEY;
-                }
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(vk),
-                            wScan: 0,
-                            dwFlags: flags,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                }
-            })
-            .collect();
-        unsafe {
-            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        }
-    }
-
-    fn wait_clipboard_change(before: u32) -> bool {
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_millis(15));
-            if ml_collector::clipboard_seq() != before {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn fix_selection_or_word_layout(clip_ignore: &std::sync::atomic::AtomicU32) {
-        use std::sync::atomic::Ordering;
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            VK_C, VK_CONTROL, VK_LEFT, VK_MENU, VK_SHIFT, VK_V,
-        };
-
-        // Отпускаем модификаторы горячей клавиши (Ctrl+Alt), чтобы не мешали SendInput.
-        std::thread::sleep(std::time::Duration::from_millis(40));
-        send_keys(&[(VK_MENU.0, true), (VK_CONTROL.0, true), (VK_SHIFT.0, true)]);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-
-        let seq0 = ml_collector::clipboard_seq();
-        // Пробуем скопировать выделенный текст (Ctrl+C).
-        send_keys(&[
-            (VK_CONTROL.0, false),
-            (VK_C.0, false),
-            (VK_C.0, true),
-            (VK_CONTROL.0, true),
-        ]);
-
-        if !wait_clipboard_change(seq0) {
-            // Ничего не выделено: выделяем последнее слово (Ctrl+Shift+Left) и копируем.
-            let seq1 = ml_collector::clipboard_seq();
-            send_keys(&[
-                (VK_CONTROL.0, false),
-                (VK_SHIFT.0, false),
-                (VK_LEFT.0, false),
-                (VK_LEFT.0, true),
-                (VK_SHIFT.0, true),
-                (VK_C.0, false),
-                (VK_C.0, true),
-                (VK_CONTROL.0, true),
-            ]);
-            if !wait_clipboard_change(seq1) {
-                return;
-            }
-        }
-
-        let Some(text) = ml_collector::get_clipboard_text() else { return };
-        let (fixed, to_ru) = super::fix_keyboard_layout_with_target(&text);
-        if fixed == text {
-            return;
-        }
-        if let Some(seq) = ml_collector::set_clipboard_text(&fixed) {
-            clip_ignore.store(seq, Ordering::Relaxed);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            send_keys(&[
-                (VK_CONTROL.0, false),
-                (VK_V.0, false),
-                (VK_V.0, true),
-                (VK_CONTROL.0, true),
-            ]);
-            switch_input_language(to_ru);
-        }
-    }
-
-    fn switch_input_language(to_ru: bool) {
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
-        };
-
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetKeyboardLayoutList(n_buff: i32, lp_list: *mut isize) -> i32;
-        }
-
-        let target_lang: usize = if to_ru { 0x19 } else { 0x09 };
-        let mut hkls = [0isize; 32];
-        let count = unsafe { GetKeyboardLayoutList(hkls.len() as i32, hkls.as_mut_ptr()) };
-        if count <= 0 {
-            return;
-        }
-        let Some(&hkl) = hkls[..count as usize]
-            .iter()
-            .find(|&&h| ((h as usize) & 0x3FF) == target_lang)
-        else {
-            return;
-        };
-        let hwnd = unsafe { GetForegroundWindow() };
-        if !hwnd.0.is_null() {
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl));
-            }
-        }
-    }
-
     pub fn pick_paths(folders: bool) -> Result<Vec<String>, String> {
         use windows::Win32::Foundation::ERROR_CANCELLED;
         use windows::Win32::System::Com::{
@@ -253,20 +122,22 @@ pub fn fix_keyboard_layout_with_target(text: &str) -> (String, bool) {
         }
     }
     let to_ru = en_count >= ru_count;
-    let (from, to): (Vec<char>, Vec<char>) = if to_ru {
-        (EN_LAYOUT.chars().collect(), RU_LAYOUT.chars().collect())
-    } else {
-        (RU_LAYOUT.chars().collect(), EN_LAYOUT.chars().collect())
-    };
-    let converted = text
-        .chars()
-        .map(|ch| {
-            from.iter()
-                .position(|&c| c == ch)
-                .and_then(|idx| to.get(idx).copied())
-                .unwrap_or(ch)
-        })
-        .collect();
+    use std::sync::LazyLock;
+    static MAPS: LazyLock<[[char; 0x460]; 2]> = LazyLock::new(|| {
+        let mut maps = [['\0'; 0x460]; 2];
+        for (en, ru) in EN_LAYOUT.chars().zip(RU_LAYOUT.chars()) {
+            maps[1][en as usize] = ru;
+            if let Some(slot) = maps[0].get_mut(ru as usize) {
+                *slot = en;
+            }
+        }
+        maps
+    });
+    let map = &MAPS[to_ru as usize];
+    let converted = text.chars().map(|ch| {
+        if ch == '№' && !to_ru { return '#'; }
+        map.get(ch as usize).copied().filter(|c| *c != '\0').unwrap_or(ch)
+    }).collect();
     (converted, to_ru)
 }
 
@@ -290,8 +161,7 @@ mod win {
         let _ = super::validate_http_url(raw)?;
         Err("Windows only".into())
     }
-    pub fn fix_selection_or_word_layout(_: &std::sync::atomic::AtomicU32) {}
     pub fn pick_paths(_: bool) -> Result<Vec<String>, String> { Ok(Vec::new()) }
 }
 
-pub use win::{fix_selection_or_word_layout, open_url, pick_paths, reveal_in_explorer};
+pub use win::{open_url, pick_paths, reveal_in_explorer};

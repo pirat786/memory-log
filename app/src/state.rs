@@ -56,6 +56,7 @@ pub struct ClipNav {
 
 /// Общее состояние приложения: база, правила категорий, флаг паузы.
 pub struct AppState {
+    pub typing: crate::typing::Typing,
     pub storage: Mutex<Storage>,
     pub categorizer: Categorizer,
     pub sync: SyncControl,
@@ -154,11 +155,14 @@ impl AppState {
     }
 
     pub fn layout_fix_enabled(&self) -> bool {
-        read_flag_default(&self.db_path, "layout_fix.txt", true)
+        self.typing.enabled.load(Ordering::Relaxed)
     }
 
-    pub fn set_layout_fix_enabled(&self, enabled: bool) {
-        write_flag(&self.db_path, "layout_fix.txt", enabled);
+    pub fn set_layout_fix_enabled(&self, enabled: bool) -> Result<(), String> {
+        fs::write(self.db_path.with_file_name("auto_correct.txt"), if enabled { "1" } else { "0" })
+            .map_err(|e| e.to_string())?;
+        self.typing.enabled.store(enabled, Ordering::Release);
+        Ok(())
     }
 
     /// Подписи пунктов трея на текущем языке.
@@ -179,6 +183,7 @@ impl AppState {
         let initial_recording = storage.recording_settings()?;
         cloud::initialize(&storage)?;
         Ok(Self {
+            typing: crate::typing::Typing::load(db_path, read_flag(db_path, "auto_correct.txt")),
             storage: Mutex::new(storage),
             categorizer: Categorizer::with_defaults(),
             sync: SyncControl::default(),
@@ -232,7 +237,7 @@ impl AppState {
                 storage.insert_activity_break(Utc::now().timestamp()).map_err(|e| e.to_string())?;
             }
             self.paused.store(value, Ordering::Relaxed);
-            self.clipboard_config_version.fetch_add(1, Ordering::Relaxed);
+            self.clipboard_config_version.fetch_add(1, Ordering::Release);
         }
         Ok(())
     }
@@ -415,8 +420,8 @@ impl AppState {
         if let Ok(mut cache) = self.recording_settings_cache.lock() {
             *cache = settings.clone();
         }
-        if old.clipboard_enabled != settings.clipboard_enabled || old.excluded_apps != settings.excluded_apps {
-            self.clipboard_config_version.fetch_add(1, Ordering::Relaxed);
+        if old.clipboard_enabled != settings.clipboard_enabled || old.excluded_apps != settings.excluded_apps || old.record_urls != settings.record_urls {
+            self.clipboard_config_version.fetch_add(1, Ordering::Release);
         }
         Ok(())
     }
@@ -428,8 +433,9 @@ impl AppState {
         if through < from || through > time::today() {
             return Err(i18n::t(&lang, "record.bad_range"));
         }
-        self.storage.lock().map_err(|e| e.to_string())?
-            .delete_between(time::day_bounds(from).0, time::day_bounds(through).1)
+        let st = self.storage.lock().map_err(|e| e.to_string())?;
+        self.clipboard_config_version.fetch_add(1, Ordering::Release);
+        st.delete_between(time::day_bounds(from).0, time::day_bounds(through).1)
             .map_err(|e| e.to_string())
     }
 
@@ -601,6 +607,7 @@ impl AppState {
 
     pub fn clear_clips(&self) -> Result<(), String> {
         let st = self.storage.lock().map_err(|e| e.to_string())?;
+        self.clipboard_config_version.fetch_add(1, Ordering::Release);
         st.clear_clips().map_err(|e| e.to_string())?;
         st.clear_clip_images().map_err(|e| e.to_string())
     }
@@ -674,10 +681,9 @@ impl AppState {
     /// Забыть всё, что записано за последние `minutes` минут.
     pub fn forget_minutes(&self, minutes: u32) -> Result<(), String> {
         let now = Utc::now().timestamp();
-        self.storage
-            .lock()
-            .map_err(|e| e.to_string())?
-            .delete_between(now - minutes as i64 * 60, now + 1)
+        let st = self.storage.lock().map_err(|e| e.to_string())?;
+        self.clipboard_config_version.fetch_add(1, Ordering::Release);
+        st.delete_between(now - minutes as i64 * 60, now + 1)
             .map_err(|e| e.to_string())
     }
 

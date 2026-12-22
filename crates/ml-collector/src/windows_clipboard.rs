@@ -24,6 +24,10 @@ pub struct ClipboardWatcher {
     last_seq: u32,
 }
 
+impl Default for ClipboardWatcher {
+    fn default() -> Self { Self::new() }
+}
+
 impl ClipboardWatcher {
     /// Уже лежащее в буфере при запуске не записывается, только новые копирования.
     pub fn new() -> Self {
@@ -52,6 +56,8 @@ impl ClipboardWatcher {
         }
         content.ok().flatten().map(|content| ClipboardCapture { content, owner_app })
     }
+
+    pub fn pending(&self) -> bool { self.last_seq != clipboard_seq() }
 
     /// Синхронизирует номер изменения, не читая содержимое буфера.
     pub fn skip(&mut self) {
@@ -84,7 +90,8 @@ unsafe fn read_content() -> Result<Option<ClipboardContent>, ()> {
             }
             let mut len = 0usize;
             // Читаем не больше нужного: скопированный гигантский текст не должен целиком загружаться в память.
-            while len < MAX_CHARS * 2 && *ptr.add(len) != 0 {
+            let bound = (GlobalSize(hglobal) / 2).min(MAX_CHARS * 2);
+            while len < bound && *ptr.add(len) != 0 {
                 len += 1;
             }
             let text = String::from_utf16_lossy(slice::from_raw_parts(ptr, len));
@@ -147,9 +154,9 @@ fn parse_dib_to_rgba(bytes: &[u8]) -> Option<ClipboardImage> {
         return None;
     }
     let bitfields_extra = if compression == 3 && header_size == 40 { 12 } else { 0 };
-    let palette_bytes = if bpp <= 8 { clr_used * 4 } else { clr_used * 4 };
-    let pixel_offset = header_size + bitfields_extra + palette_bytes;
-    let row_bytes = ((width as usize * bpp as usize + 31) / 32) * 4;
+    let palette_bytes = clr_used.checked_mul(4)?;
+    let pixel_offset = header_size.checked_add(bitfields_extra)?.checked_add(palette_bytes)?;
+    let row_bytes = (width as usize * bpp as usize).div_ceil(32) * 4;
     let needed = pixel_offset.checked_add(row_bytes.checked_mul(height as usize)?)?;
     if bytes.len() < needed {
         return None;
@@ -188,44 +195,6 @@ pub fn clipboard_seq() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// Читает весь обычный текст из буфера обмена (до 1M символов) без обрезки пробелов.
-pub fn read_full_text() -> Option<String> {
-    unsafe {
-        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
-            return None;
-        }
-        let mut opened = false;
-        for _ in 0..10 {
-            if OpenClipboard(None).is_ok() {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        if !opened {
-            return None;
-        }
-        let text = (|| {
-            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
-            let hglobal = HGLOBAL(handle.0);
-            let ptr = GlobalLock(hglobal) as *const u16;
-            if ptr.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while len < 1_000_000 && *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(slice::from_raw_parts(ptr, len));
-            let _ = GlobalUnlock(hglobal);
-            Some(text)
-        })();
-        let _ = CloseClipboard();
-        text.filter(|t| !t.is_empty())
-    }
-}
-
-/// Кладёт текст в буфер обмена. Возвращает номер изменения буфера (см. `ClipboardWatcher::poll`).
 pub fn set_text(text: &str) -> Option<u32> {
     unsafe {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
