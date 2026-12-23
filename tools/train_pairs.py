@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def read_rows(key):
         yield obj["source"].lower(), obj["correction"].lower()
 
 
-def datasets(contexts=None):
+def datasets(contexts=None, training_contexts=None):
     # Reserve test documents first, then the legacy SAGE fixture (RUSpellRU train).
     docs, reserved, splits = set(), set(), {}
     for key in FILES:
@@ -67,11 +68,15 @@ def datasets(contexts=None):
                 a, b = a.strip(EDGE), b.strip(EDGE)
                 if WORD.fullmatch(a) and WORD.fullmatch(b):
                     pairs.add((a, b))
+                    if training_contexts is not None and key.endswith("-train"):
+                        training_contexts.setdefault((a, b), extra_pairs.neighbors(left, i, EDGE))
                     if contexts is not None and key.endswith("-test"):
                         start = max(i - 5, 0)
                         words = [token.strip(EDGE) for token in left[start:i+6]]
                         contexts.setdefault((key, a, b), (words, i - start))
         print(f"{key}: {kept} distinct documents, {len(pairs)} token pairs")
+        if training_contexts is not None and key == "RUSpellRU-train":
+            splits["calibration"] = sorted((w, t) for w, t in pairs if w not in reserved)
         if key == "MultidomainGold-train":
             splits["train"], splits["validation"] = [], []
             for word, target in sorted(pairs):
@@ -82,40 +87,64 @@ def datasets(contexts=None):
             reserved.update(word for word, _ in pairs)
             if key.endswith("-test"):
                 splits[key] = sorted(pairs)
-    extra_pairs.extend(OUT, docs, reserved, splits, WORD, EDGE, contexts)
+    extra_pairs.extend(OUT, docs, reserved, splits, WORD, EDGE, contexts, training_contexts)
     return splits
 
 
-def build():
+def build(*, compact=True):
+    flags = ["--no-default-features"] if compact else ["--features", "rubert"]
     subprocess.run(["cargo", "build", "--release", "--offline", "-p", "memory-log",
-                    "--example", "spell_features"], cwd=ROOT, check=True)
+                    "--example", "spell_features", *flags], cwd=ROOT, check=True)
     exe = ROOT / "target/release/examples/spell_features"
     if sys.platform == "win32":
         exe = exe.with_suffix(".exe")
     return exe
 
 
-def features(words):
+def features(words, *, lexical=False):
     exe = build()
-    output = subprocess.run([exe], input="\n".join(sorted(words)) + "\n", encoding="utf-8",
+    args = [exe, "--lexical"] if lexical else [exe]
+    output = subprocess.run(args, input="\n".join(sorted(words)) + "\n", encoding="utf-8",
                             stdout=subprocess.PIPE, check=True).stdout
     return {word: (base, rows) for word, base, rows in map(json.loads, output.splitlines())}
 
 
-def compare():
-    """Compare embedded word decisions in the same source contexts, without Windows UI."""
+def benchmark_rows(model_path=ROOT / "app/keyboard-model/ru_neural.mln", *, ablation=False,
+                   extra=None, compact=True, timings=None):
+    """Yield the actual embedded decisions in each official test context."""
     contexts = {}
     datasets(contexts)
-    exe = build()
-    report = {}
-    for key in (*FILES, "GEC-test"):
-        if not key.endswith("-test"):
-            continue
-        rows = [(a, b, ctx) for (k, a, b), ctx in contexts.items() if k == key]
+    exe = build(compact=compact)
+    # Restoring a model with its old mtime can leave Cargo's include_bytes! stale.
+    binary = exe.read_bytes()
+    if compact:
+        if model_path.read_bytes() in binary:
+            raise RuntimeError("Compact benchmark unexpectedly includes RuBERT")
+        model_path = ROOT / "app/keyboard-model/ru_context.zst"
+        if model_path.with_suffix(".json").read_bytes() not in binary:
+            raise RuntimeError("Stale embedded context coefficients")
+    weights = model_path.read_bytes()
+    if not weights or weights not in binary:
+        raise RuntimeError(f"Stale embedded weights: touch {model_path} and rebuild spell_features")
+    tests = {key: [(a, b, ctx) for (k, a, b), ctx in contexts.items() if k == key]
+             for key in (*FILES, "GEC-test") if key.endswith("-test")}
+    if extra:
+        tests.update(extra)
+    for key, rows in tests.items():
         data = json.dumps([ctx for _, _, ctx in rows])
-        choices = json.loads(subprocess.run([exe, "--compare"], input=data,
+        started = time.perf_counter()
+        choices = json.loads(subprocess.run([exe, "--ablation" if ablation else "--compare"], input=data,
                             encoding="utf-8", stdout=subprocess.PIPE, check=True).stdout)
         assert len(rows) == len(choices)
+        if timings is not None:
+            timings[key] = time.perf_counter() - started
+        yield key, rows, choices
+
+
+def compare(model_path=ROOT / "app/keyboard-model/ru_neural.mln"):
+    """Compare embedded word decisions in the same source contexts, without Windows UI."""
+    report = {}
+    for key, rows, choices in benchmark_rows(model_path):
         report[key] = {}
         for idx, name in enumerate(("before", "combined")):
             edits = [(a, b, pair[idx]) for (a, b, _), pair in zip(rows, choices) if pair[idx]]
@@ -142,8 +171,12 @@ def fit(batches):
                        for group, weight in (("train", 0.60), ("real", 0.20), ("synthetic", 0.20))
                        for gold, _, rows in batches[group] for word, values in rows])
     x, y, mass = np.asarray(x), np.asarray(y), 5000 * np.asarray(mass)
+    return logistic_weights(x, y, mass, 2)
+
+
+def logistic_weights(x, y, mass, regularization):
     w = np.zeros(x.shape[1])
-    penalty = np.eye(len(w)) * 2
+    penalty = np.eye(len(w)) * regularization
     penalty[0, 0] = 0
     for _ in range(25):
         p = 1 / (1 + np.exp(-x @ w))

@@ -10,8 +10,9 @@ use std::io::{self, BufRead, Write};
 
 fn main() -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if std::env::args().nth(1).as_deref() == Some("--compare") {
-        return compare(&mut out);
+    let mode = std::env::args().nth(1);
+    if matches!(mode.as_deref(), Some("--compare" | "--ablation")) {
+        return compare(&mut out, mode.as_deref() == Some("--ablation"));
     }
     for line in io::stdin().lock().lines() {
         let word = line?;
@@ -34,16 +35,18 @@ fn main() -> io::Result<()> {
             .iter()
             .map(|&(w, f)| (w, rerank::features(&word, w, f, best).to_vec()))
             .collect();
-        serde_json::to_writer(
-            &mut out,
-            &(word, best.filter(|(_, auto)| *auto).map(|(w, _)| w), rows),
-        )?;
+        let prior = if mode.as_deref() == Some("--lexical") {
+            rerank::lexical(&word)
+        } else {
+            best
+        };
+        serde_json::to_writer(&mut out, &(word, prior.filter(|p| p.1).map(|p| p.0), rows))?;
         writeln!(out)?;
     }
     Ok(())
 }
 
-fn compare(out: &mut impl Write) -> io::Result<()> {
+fn compare(out: &mut impl Write, ablation: bool) -> io::Result<()> {
     let contexts: Vec<(Vec<String>, usize)> = serde_json::from_reader(io::stdin().lock())?;
     let results = std::thread::scope(|scope| {
         let mut jobs = Vec::new();
@@ -55,14 +58,18 @@ fn compare(out: &mut impl Write) -> io::Result<()> {
                     .map(|(tokens, i)| {
                         let words: Vec<_> = tokens.iter().map(String::as_str).collect();
                         let src = words[*i];
-                        let base = russian::best(src)
+                        let lexical = rerank::lexical(src)
                             .filter(|p| p.1)
-                            .map(|p| p.0)
-                            .or_else(|| rerank::contextual::<false>(&words, *i));
-                        let combined = rerank::lexical(src)
-                            .filter(|p| p.1)
-                            .map(|p| p.0)
-                            .or_else(|| rerank::contextual_choice(&words, *i));
+                            .map(|p| p.0);
+                        let base = if ablation {
+                            lexical
+                        } else {
+                            let best = russian::best(src).filter(|p| p.1).map(|p| p.0);
+                            #[cfg(feature = "rubert")]
+                            let best = best.or_else(|| rerank::contextual::<false>(&words, *i));
+                            best
+                        };
+                        let combined = lexical.or_else(|| rerank::contextual_choice(&words, *i));
                         (base, combined)
                     })
                     .collect::<Vec<_>>()

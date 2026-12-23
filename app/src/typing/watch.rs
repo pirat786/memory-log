@@ -9,7 +9,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetLastInpu
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static LISTENER: Mutex<Option<u32>> = Mutex::new(None);
-const QUIET: Duration = Duration::from_millis(200);
+const QUIET: Duration = Duration::from_millis(90);
+const PAUSE: Duration = Duration::from_millis(210);
 
 #[derive(Clone, Copy)]
 enum Change {
@@ -22,7 +23,7 @@ thread_local! {
     static SIGNAL: std::cell::OnceCell<Sender> = const { std::cell::OnceCell::new() };
 }
 
-fn input_time() -> Option<u32> {
+pub(super) fn input_time() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
@@ -287,7 +288,7 @@ fn worker(state: Arc<AppState>, events: mpsc::Receiver<Change>, tx: Sender) {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                poll = Instant::now() + Duration::from_millis(40);
+                poll = Instant::now() + Duration::from_millis(30);
                 let current = input_time();
                 if current != last_input {
                     last_input = current;
@@ -307,7 +308,8 @@ fn worker(state: Arc<AppState>, events: mpsc::Receiver<Change>, tx: Sender) {
                 let Some((raw, time, since)) = pending else {
                     continue;
                 };
-                if since.elapsed() < QUIET {
+                let retry = handled == Some((raw, time));
+                if since.elapsed() < if retry { PAUSE } else { QUIET } {
                     continue;
                 }
                 pending = None;
@@ -317,16 +319,13 @@ fn worker(state: Arc<AppState>, events: mpsc::Receiver<Change>, tx: Sender) {
                 }
                 if let Ok(_busy) = state.typing.busy.try_lock() {
                     handled = Some((raw, time));
-                    let mut done = unsafe { run(&state, hwnd, false) }.is_some();
-                    if !done {
-                        std::thread::sleep(Duration::from_millis(170));
-                        if input_time() == Some(time) && eligible(&state, hwnd).is_some() {
-                            done = unsafe { run(&state, hwnd, false) }.is_some();
-                        }
-                    }
+                    let done = unsafe { run(&state, hwnd, Some((time, !retry))) }.is_some();
                     if done {
                         last_input = input_time();
                         handled = last_input.map(|stamp| (raw, stamp));
+                    } else if !retry && input_time() == Some(time) {
+                        // Keep receiving keystrokes while waiting for an unfinished word.
+                        pending = Some((raw, time, since));
                     }
                 }
             }

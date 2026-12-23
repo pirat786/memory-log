@@ -17,6 +17,25 @@ pub(super) struct Suggestion {
 }
 
 pub(super) const SPACES: [char; 3] = [' ', '\u{a0}', '\u{202f}'];
+
+// Keep complete unchanged tokens outside the selection. Offsets are UTF-8 bytes.
+pub(super) fn unchanged_edges(before: &str, after: &str) -> (usize, usize) {
+    let prefix = before.split_inclusive(SPACES)
+        .zip(after.split_inclusive(SPACES))
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len())
+        .sum::<usize>();
+    let suffix = before[prefix..].split_inclusive(SPACES).rev()
+        .zip(after[prefix..].split_inclusive(SPACES).rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len())
+        .sum::<usize>();
+    if prefix + suffix >= before.len().min(after.len()) {
+        (0, 0)
+    } else {
+        (prefix, suffix)
+    }
+}
 const EN_RU_PUNCT: &str = "[];',.`{}:\"<>~";
 
 fn is_en_ru_layout_word(word: &str) -> bool {
@@ -260,8 +279,11 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
             if stem != lower && stem != title(stem) {
                 continue;
             }
-            let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
-            if let Some(chosen) = contextual_choice(&word_refs, i).filter(|s| !is_excluded(cfg, s)) {
+            // Bound transformer work to the same window as the spelling benchmark.
+            let start = i.saturating_sub(5);
+            let end = (i + 6).min(clean_words.len());
+            let word_refs: Vec<&str> = clean_words[start..end].iter().map(String::as_str).collect();
+            if let Some(chosen) = contextual_choice(&word_refs, i - start).filter(|s| !is_excluded(cfg, s)) {
                 let mut replaced = if lower == stem {
                     chosen.to_owned()
                 } else {

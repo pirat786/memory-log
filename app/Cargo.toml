@@ -13,6 +13,7 @@ name = "spell_features"
 path = "../tools/spell_features.rs"
 
 [features]
+rubert = ["dep:ml-neural"]
 updater = ["dep:tauri-plugin-updater"]
 google-sync-release = ["tauri/custom-protocol", "updater"]
 
@@ -20,7 +21,7 @@ google-sync-release = ["tauri/custom-protocol", "updater"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-ml-neural = { path = "../crates/ml-neural" }
+ml-neural = { path = "../crates/ml-neural", optional = true }
 ml-core.workspace = true
 ml-storage.workspace = true
 ml-collector.workspace = true

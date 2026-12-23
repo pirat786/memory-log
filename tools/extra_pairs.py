@@ -36,7 +36,12 @@ def examples(folder):
                 yield source, row["text_corrupt"].lower(), row["text"].lower()
 
 
-def extend(folder, docs, reserved, splits, word_pattern, edge, contexts):
+def neighbors(words, i, edge):
+    return (words[i-1].strip(edge) if i else "",
+            words[i+1].strip(edge) if i+1 < len(words) else "")
+
+
+def extend(folder, docs, reserved, splits, word_pattern, edge, contexts, training_contexts=None):
     groups = {"real": set(), "synthetic": set(), "fresh": set()}
     for source, noisy, clean in examples(folder):
         keys = {re.sub("[^а-яё]", "", s) for s in (noisy, clean)}
@@ -53,6 +58,8 @@ def extend(folder, docs, reserved, splits, word_pattern, edge, contexts):
             src, dst = src.strip(edge), dst.strip(edge)
             if word_pattern.fullmatch(src) and word_pattern.fullmatch(dst):
                 groups[group].add((src, dst))
+                if training_contexts is not None and group != "fresh":
+                    training_contexts.setdefault((src, dst), neighbors(a, i, edge))
                 if group == "fresh" and contexts is not None:
                     start = max(i-5, 0)
                     ctx = [token.strip(edge) for token in a[start:i+6]]

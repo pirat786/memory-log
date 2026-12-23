@@ -2,6 +2,10 @@ use super::russian;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
+#[cfg(not(feature = "rubert"))]
+#[path = "compact_context.rs"]
+mod compact_context;
+
 // Each state is a sorted span of edges. Bit 6 marks an accepting edge,
 // bit 7 ends the span and the upper bits point to the next state.
 static MORPH: LazyLock<Vec<u32>> = LazyLock::new(|| {
@@ -205,9 +209,13 @@ pub(super) fn lexical(input: &str) -> Prediction {
 }
 
 pub(super) fn contextual_choice(words: &[&str], i: usize) -> Option<&'static str> {
+    #[cfg(not(feature = "rubert"))]
+    return compact_context::choose(words, i);
+    #[cfg(feature = "rubert")]
     contextual::<true>(words, i)
 }
 
+#[cfg(feature = "rubert")]
 pub(super) fn contextual<const LEARNED: bool>(words: &[&str], i: usize) -> Option<&'static str> {
     let source = words[i];
     let cands = russian::ambiguous_candidates(source);

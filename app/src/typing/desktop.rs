@@ -45,11 +45,11 @@ pub(super) fn manual(state: Arc<AppState>) {
                     if allowed(&state, hwnd).is_none() {
                         return;
                     }
-                    if unsafe { run(&state, hwnd, true) }.is_none() {
+                    if unsafe { run(&state, hwnd, None) }.is_none() {
                         std::thread::sleep(Duration::from_millis(130));
                         if !modifiers_down() && allowed(&state, hwnd).is_some() {
                             unsafe {
-                                let _ = run(&state, hwnd, true);
+                                let _ = run(&state, hwnd, None);
                             }
                         }
                     }
@@ -160,14 +160,27 @@ pub(super) fn plan(cfg: &Settings, source: &str, manual: bool) -> Option<words::
     Some(result)
 }
 
-unsafe fn run_native(state: &AppState, cfg: &Settings, hwnd: HWND, edit: HWND, manual: bool) -> Option<()> {
+fn ready(source: &str, automatic: Option<(u32, bool)>) -> bool {
+    !matches!(automatic, Some((_, true))) || source.ends_with(words::SPACES)
+}
+
+fn unchanged(automatic: Option<(u32, bool)>) -> bool {
+    automatic.is_none_or(|(stamp, _)| super::watch::input_time() == Some(stamp))
+}
+
+unsafe fn run_native(state: &AppState, cfg: &Settings, hwnd: HWND, edit: HWND, automatic: Option<(u32, bool)>) -> Option<()> {
+    let manual = automatic.is_none();
     let filename = allowed(state, hwnd)? == "explorer";
     let target = native_edit::read(edit, manual, filename)?;
+    if !ready(&target.source, automatic) {
+        return None;
+    }
     let result = plan(cfg, &target.source, manual)?;
     if allowed(state, hwnd).is_none()
         || native_edit::read(edit, manual, filename)? != target
         || native_editor()? != edit
         || GetForegroundWindow() != hwnd
+        || !unchanged(automatic)
         || modifiers_down()
     {
         return None;
@@ -246,13 +259,14 @@ unsafe fn focused_field(ui: &IUIAutomation, hwnd: HWND, manual: bool) -> Option<
     manual.then_some(initial).flatten()
 }
 
-pub(super) unsafe fn run(state: &AppState, hwnd: HWND, manual: bool) -> Option<()> {
+pub(super) unsafe fn run(state: &AppState, hwnd: HWND, automatic: Option<(u32, bool)>) -> Option<()> {
+    let manual = automatic.is_none();
     let cfg = &state.typing.settings;
     if hwnd != GetForegroundWindow() || !state.layout_fix_enabled() || state.is_paused() {
         return None;
     }
     if let Some(edit) = native_editor() {
-        return run_native(state, cfg, hwnd, edit, manual);
+        return run_native(state, cfg, hwnd, edit, automatic);
     }
     let ui = AUTOMATION.with(Clone::clone)?;
     let field = focused_field(&ui, hwnd, manual)?;
@@ -298,6 +312,9 @@ pub(super) unsafe fn run(state: &AppState, hwnd: HWND, manual: bool) -> Option<(
     } else {
         return None;
     };
+    if !ready(&source, automatic) {
+        return None;
+    }
     let result = plan(cfg, &source, manual)?;
     allowed(state, hwnd)?;
     let focused = || -> Option<bool> {
@@ -314,42 +331,142 @@ pub(super) unsafe fn run(state: &AppState, hwnd: HWND, manual: bool) -> Option<(
     if !focused()? || !original.Compare(&selection(&pattern)?).ok()?.as_bool() || read(&range)? != source {
         return None;
     }
-    if result.text.chars().any(char::is_control) {
+    if result.text.is_empty() || result.text.chars().any(char::is_control) {
         return None;
     }
+    let (source, replacement, tail) = if manual {
+        (source.as_str(), result.text.as_str(), "")
+    } else {
+        automatic_edit(&source, &result.text)?
+    };
+    if !manual {
+        // Anchor at the original caret. Chromium can count Unicode characters differently.
+        let end = TextPatternRangeEndpoint_End;
+        let start = TextPatternRangeEndpoint_Start;
+        range.MoveEndpointByRange(start, &original, end).ok()?;
+        range.MoveEndpointByUnit(start, TextUnit_Character, -((source.chars().count() + tail.chars().count()) as i32)).ok()?;
+        if !tail.is_empty() {
+            range.MoveEndpointByUnit(end, TextUnit_Character, -(tail.chars().count() as i32)).ok()?;
+        }
+        if read(&range)? != source || !unchanged(automatic) {
+            return None;
+        }
+    }
+    let selected = || selection(&pattern).is_some_and(|s| {
+        range.Compare(&s).is_ok_and(|v| v.as_bool()) && read(&s).as_deref() == Some(source)
+    });
     if empty {
         range.Select().ok()?;
     }
-    // Chromium applies a requested selection asynchronously.
-    for attempt in 0..12 {
-        if selection(&pattern).is_some_and(|selected| {
-            read(&selected).as_deref() == Some(&source)
-                && (range.Compare(&selected).is_ok_and(|v| v.as_bool())
-                    || selected
-                        .CompareEndpoints(
-                            TextPatternRangeEndpoint_End,
-                            &original,
-                            TextPatternRangeEndpoint_End,
-                        )
-                        .is_ok_and(|v| v == 0))
-        }) {
+    // Keep the selection window short. Never type over an unverified selection.
+    for _ in 0..8 {
+        if selected() || !unchanged(automatic) || GetForegroundWindow() != hwnd {
             break;
         }
-        if attempt == 11 || !focused()? {
-            return None;
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    if !field.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
+        || !state.layout_fix_enabled() || state.is_paused() || modifiers_down()
+        || !selected() || !unchanged(automatic)
+        || !replace(hwnd, replacement)
+    {
+        if empty && GetForegroundWindow() == hwnd && selected() {
+            let _ = original.Select();
         }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    if !focused()? {
         return None;
     }
-    if !replace(hwnd, &result.text) {
-        return None;
+    if !tail.is_empty() {
+        let _ = restore_caret(&pattern, hwnd, replacement, tail);
     }
     if let Some(ru) = result.language {
         switch(hwnd, ru);
     }
     Some(())
+}
+
+// Never replay a sentence through SendInput. Prefer the most recent correction
+// when several words changed, and allow a two-word merge such as "се годня".
+fn automatic_edit<'a>(before: &'a str, after: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+    let (left, right) = words::unchanged_edges(before, after);
+    let tail = &before[before.len()-right..];
+    let old = &before[left..before.len()-right];
+    let new = &after[left..after.len()-right];
+    let counts = (old.split_whitespace().count(), new.split_whitespace().count());
+    let (old, new) = match counts {
+        (1, 1) | (1, 2) | (2, 1) => (old, new),
+        (a, b) if a == b => (
+            old.split_inclusive(words::SPACES).next_back()?,
+            new.split_inclusive(words::SPACES).next_back()?,
+        ),
+        _ => return None,
+    };
+    (old != new && !old.trim().is_empty() && !new.trim().is_empty()
+        && old.chars().count() <= 48 && new.chars().count() <= 64)
+        .then_some((old, new, tail))
+}
+
+unsafe fn restore_caret(pattern: &IUIAutomationTextPattern, hwnd: HWND, text: &str, tail: &str) -> Option<()> {
+    let start = TextPatternRangeEndpoint_Start;
+    let end = TextPatternRangeEndpoint_End;
+    let stamp = super::watch::input_time()?;
+    for _ in 0..8 {
+        let caret = selection(pattern)?;
+        if GetForegroundWindow() != hwnd || super::watch::input_time()? != stamp {
+            return None;
+        }
+        if caret.CompareEndpoints(start, &caret, end).ok()? == 0 {
+            let left = caret.Clone().ok()?;
+            left.MoveEndpointByUnit(start, TextUnit_Character, -(text.chars().count() as i32)).ok()?;
+            let right = caret.Clone().ok()?;
+            right.MoveEndpointByUnit(end, TextUnit_Character, tail.chars().count() as i32).ok()?;
+            if read(&left)? == text && read(&right)? == tail {
+                right.MoveEndpointByRange(start, &right, end).ok()?;
+                if caret.Compare(&selection(pattern)?).ok()?.as_bool()
+                    && GetForegroundWindow() == hwnd && super::watch::input_time()? == stamp {
+                    right.Select().ok()?;
+                }
+                return Some(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_pass_only_edits_completed_words() {
+        assert!(!ready("покжи", Some((1, true))));
+        assert!(ready("покжи ", Some((1, true))));
+        assert!(ready("покжи\u{a0}", Some((1, true))));
+        assert!(ready("покжи", Some((1, false))));
+        assert!(ready("покжи", None));
+    }
+
+    #[test]
+    fn browser_preserves_surrounding_words() {
+        assert_eq!(
+            automatic_edit("очень длинная фраза првиет мир ", "очень длинная фраза привет мир "),
+            Some(("првиет ", "привет ", "мир "))
+        );
+        assert_eq!(
+            automatic_edit("првиет как длеа ", "привет как дела "),
+            Some(("длеа ", "дела ", ""))
+        );
+        assert_eq!(
+            automatic_edit("было се годня", "было сегодня"),
+            Some(("се годня", "сегодня", ""))
+        );
+        assert_eq!(
+            automatic_edit("я\u{a0}покжи\u{a0}", "я\u{a0}покажи\u{a0}"),
+            Some(("покжи\u{a0}", "покажи\u{a0}", ""))
+        );
+        assert!(automatic_edit("не удалять текст", "").is_none());
+        assert!(automatic_edit("всё хорошо", "всё хорошо").is_none());
+    }
 }
 
 pub(super) unsafe fn native_editor() -> Option<HWND> {

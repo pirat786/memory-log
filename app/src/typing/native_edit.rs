@@ -11,6 +11,7 @@ pub(super) struct Target {
     start: usize,
     end: usize,
     selected: bool,
+    selection: (usize, usize),
 }
 
 unsafe fn message(edit: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
@@ -115,20 +116,45 @@ pub(super) unsafe fn read(edit: HWND, manual: bool, filename: bool) -> Option<Ta
         start: base + start,
         end: base + end,
         selected: a != b && base + end == b,
+        selection: (a, b),
         source,
     })
 }
 
 pub(super) unsafe fn replace(edit: HWND, target: &Target, text: &str) -> Option<()> {
-    if !target.selected {
-        message(edit, EM_SETSEL, target.start, target.end as isize)?;
+    if text.is_empty() || bounds(edit)? != target.selection {
+        return None;
     }
-    if bounds(edit)? != (target.start, target.end) {
+    let (mut start, mut end) = (target.start, target.end);
+    let mut replacement = text;
+    if !target.selected && target.selection == (end, end) {
+        let (prefix, suffix) = super::words::unchanged_edges(&target.source, text);
+        start += text[..prefix].encode_utf16().count();
+        end -= text[text.len()-suffix..].encode_utf16().count();
+        replacement = &text[prefix..text.len()-suffix];
+    }
+    if replacement.is_empty() || start >= end {
         return None;
     }
     // EM_REPLACESEL with undo enabled preserves the clipboard and groups the edit.
-    let wide = HSTRING::from(text);
-    message(edit, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
+    let wide = HSTRING::from(replacement);
+    if !target.selected {
+        message(edit, EM_SETSEL, start, end as isize)?;
+    }
+    if bounds(edit)? != (start, end) {
+        return None;
+    }
+    if message(edit, EM_REPLACESEL, 1, wide.as_ptr() as isize).is_none() {
+        if !target.selected && bounds(edit)? == (start, end) {
+            message(edit, EM_SETSEL, target.selection.0, target.selection.1 as isize)?;
+        }
+        return None;
+    }
+    let after = start + replacement.encode_utf16().count();
+    if end < target.end && bounds(edit)? == (after, after) {
+        let caret = after + target.end - end;
+        message(edit, EM_SETSEL, caret, caret as isize)?;
+    }
     Some(())
 }
 
@@ -231,6 +257,10 @@ mod tests {
             let cfg = crate::typing::Settings::default();
             let result = crate::typing::desktop::plan(&cfg, &target.source, false).unwrap();
             assert!(result.automatic);
+            message(edit, EM_SETSEL, 0, 0).unwrap();
+            assert!(replace(edit, &target, &result.text).is_none());
+            assert_eq!(content(), "Тест првиет ");
+            message(edit, EM_SETSEL, 12, 12).unwrap();
             replace(edit, &target, &result.text).unwrap();
             assert_eq!(content(), "Тест привет ");
             SendMessageW(edit, WM_UNDO, WPARAM(0), LPARAM(0));
@@ -315,6 +345,9 @@ mod tests {
                     let mut buf = [0; 64];
                     let n = GetWindowTextW(edit, &mut buf);
                     assert_eq!(String::from_utf16_lossy(&buf[..n as usize]), expected);
+                    if !manual {
+                        assert_eq!(bounds(edit), Some((n as usize, n as usize)));
+                    }
                     SendMessageW(edit, WM_UNDO, WPARAM(0), LPARAM(0));
                 }
             }

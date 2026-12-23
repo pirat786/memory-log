@@ -48,11 +48,11 @@ Windows UI Automation text field. Password fields and excluded apps are skipped.
 Spelling correction combines a unified Russian model (`app/keyboard-model/ru_model.mlm`, built
 from [wordfreq](https://github.com/rspeer/wordfreq) and [OpenCorpora](https://opencorpora.org/)),
 an OpenCorpora morphology index (`ru_morph.zst`), a 36-feature reranker (`ru_pairs.json`), and a
-pure-Rust INT8 contextual model (`crates/ml-neural`, compressed `ru_neural.mln`). A separate list
+compact contextual model (`ru_context.json` and `ru_context.zst`) using neighboring words and
+endings. The previous INT8 RuBERT model is optional via `--features rubert`. A separate list
 protects English words from accidental layout conversion. Windows language packs provide additional
-suggestions. After a pause, the app checks up to eight Russian words within an adaptive
-sentence-bounded window (up to 64 characters). All components run offline and are embedded in the
-executable; the app does not train on user input.
+suggestions. After a pause, the app checks a sentence-bounded window of up to 256 characters.
+The selected models run offline in the executable. The app does not train on user input.
 
 ### Testing Russian autocorrection
 
@@ -69,10 +69,15 @@ python tools/train_pairs.py --compare
 The script downloads pinned versions of
 [SAGE](https://huggingface.co/datasets/ai-forever/spellcheck_benchmark) and
 [Spell Correction RU](https://huggingface.co/datasets/melsmm/spell-correction-ru), verifies
-SHA-256 checksums, and compares dictionary + RuBERT results before and after enabling the
-36-feature reranker across MultidomainGold, RUSpellRU, GitHubTypoCorpusRu, and held-out Russian GEC
+SHA-256 checksums, and compares dictionary decisions with the reranker and compact context model
+across MultidomainGold, RUSpellRU, GitHubTypoCorpusRu, and held-out Russian GEC
 documents. Results are saved to `tools/checkpoints/spell-pairs/comparison.json`. Running without
 `--compare` trains a candidate model without modifying embedded weights.
+
+With the local `tools/checkpoints/ru_modern_corpus.txt` and training environment,
+`python tools/train_compact_context.py --export 1.0` rebuilds both context files.
+Run `python tools/bench_typing_context.py` for the extended benchmark.
+Append `--rubert` to measure the previous model on the same inputs.
 
 To rebuild the OpenCorpora morphology index:
 
@@ -153,7 +158,7 @@ ui/                  interface (plain HTML/CSS/JS), widget, pet, and translation
 crates/ml-core       pure logic: sessions, summary, categories, privacy, URL sanitizing
 crates/ml-storage    SQLite, migrations, and sync layer
 crates/ml-collector  Windows data sources: active window, URLs, clipboard, system load
-crates/ml-neural     pure-Rust INT8 RuBERT inference for contextual spelling
+crates/ml-neural     optional pure-Rust INT8 RuBERT inference
 config/              category rules
 docs/                architecture, publishing guide, privacy/terms pages
 tools/               offline model training, export, benchmarks, and JPEG XL helper scripts
