@@ -155,6 +155,7 @@ fn main() {
             commands::sync_connect,
             commands::sync_disconnect,
             commands::sync_rename,
+            commands::sync_set_clipboard,
             commands::sync_now,
             commands::sync_device_days,
             commands::sync_search,

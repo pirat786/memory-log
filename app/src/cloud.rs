@@ -21,7 +21,7 @@ use chrono::Utc;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use google::{Credentials, Drive, Token};
 use ml_core::model::OverrideScope;
-use ml_storage::sync::{Device, Link, Shard, DAY_SECONDS, META_DAY};
+use ml_storage::sync::{ClipShard, Device, Link, Shard, DAY_SECONDS, META_DAY};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -127,6 +127,7 @@ pub struct SyncStatus {
     enabled: bool,
     email: String,
     synced_at: Option<i64>,
+    sync_clipboard: bool,
     busy: bool,
     configured_client: bool,
     error: Option<String>,
@@ -150,6 +151,33 @@ fn validated_label(label: &str) -> Result<&str, String> {
 pub(crate) fn filename(device: &str, day: i64) -> String {
     let part = if day == META_DAY { "meta".to_string() } else { day.to_string() };
     format!("{}{device}-{part}.json.gz", google::PREFIX)
+}
+
+pub(crate) fn filename_clips(device: &str) -> String {
+    format!("{}{device}-clips.json.gz", google::PREFIX)
+}
+
+pub(crate) fn parse_clips_filename(name: &str) -> Option<String> {
+    let device = name.strip_prefix(google::PREFIX)?.strip_suffix("-clips.json.gz")?;
+    let id = Uuid::parse_str(device).ok()?;
+    (id.simple().to_string() == device).then(|| device.to_string())
+}
+
+fn serialize_clips(shard: &ClipShard) -> Result<Vec<u8>, String> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    serde_json::to_writer(&mut gzip, shard).map_err(|e| e.to_string())?;
+    gzip.finish().map_err(|e| e.to_string())
+}
+
+fn deserialize_clips(bytes: &[u8], device: &str) -> Result<ClipShard, String> {
+    let mut json = Vec::new();
+    GzDecoder::new(bytes).take(SHARD_LIMIT + 1).read_to_end(&mut json).map_err(|e| e.to_string())?;
+    if json.len() as u64 > SHARD_LIMIT { return Err("clipboard sync archive is too large".into()); }
+    let shard: ClipShard = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    if shard.protocol != 1 || shard.device != device {
+        return Err("invalid clipboard sync archive".into());
+    }
+    Ok(shard)
 }
 
 pub(crate) fn parse_filename(name: &str) -> Option<(String, i64)> {
@@ -247,7 +275,7 @@ pub fn status(state: &AppState) -> Result<SyncStatus, String> {
     let sign_in = state.sync.sign_in.lock().map_err(|e| e.to_string())?;
     Ok(SyncStatus {
         device: link.device, peers: st.sync_peers().map_err(|e| e.to_string())?, enabled: link.enabled,
-        email: link.email, synced_at: link.synced_at,
+        email: link.email, synced_at: link.synced_at, sync_clipboard: link.sync_clipboard,
         busy: link.enabled && !matches!(progress, None | Some(SyncProgress::Waiting)),
         configured_client: default_client().is_some(),
         error: state.sync.error.lock().map_err(|e| e.to_string())?.clone(),
@@ -314,6 +342,14 @@ pub fn disconnect(state: &AppState) -> Result<(), String> {
     state.sync.update_error(None);
     state.sync.update_progress(None);
     state.sync.sign_in.lock().map_err(|e| e.to_string())?.error = None;
+    Ok(())
+}
+
+pub fn set_clipboard(state: &AppState, enabled: bool) -> Result<(), String> {
+    state.storage.lock().map_err(|e| e.to_string())?.set_sync_clipboard(enabled).map_err(|e| e.to_string())?;
+    if enabled {
+        state.sync.wake();
+    }
     Ok(())
 }
 
@@ -426,6 +462,32 @@ fn sync_batch(state: &AppState) -> Result<bool, String> {
         progress(SyncProgress::Downloading { done: index + 1, total });
     }
     if stopping() { return Ok(false); }
+    if stopping() { return Ok(false); }
+    if link.sync_clipboard {
+        let local_clips = with_storage()?.recent_clips(500).map_err(|e| e.to_string())?;
+        let filtered: Vec<_> = local_clips
+            .into_iter()
+            .filter(|c| !ml_core::privacy::looks_like_secret(&c.text))
+            .collect();
+        let clips_name = filename_clips(&link.device.id);
+        let shard = ClipShard { protocol: 1, device: link.device.id.clone(), clips: filtered };
+        drive.upload(&clips_name, &serialize_clips(&shard)?, files.get(&clips_name))?;
+        for (name, file) in &files {
+            let Some(peer_dev) = parse_clips_filename(name) else { continue };
+            if peer_dev == link.device.id { continue; }
+            if stopping() { return Ok(false); }
+            if let Ok(bytes) = drive.download(file) {
+                if let Ok(peer_shard) = deserialize_clips(&bytes, &peer_dev) {
+                    let st = with_storage()?;
+                    for clip in peer_shard.clips {
+                        if !ml_core::privacy::looks_like_secret(&clip.text) {
+                            let _ = st.insert_clip(&clip);
+                        }
+                    }
+                }
+            }
+        }
+    }
     progress(SyncProgress::Finishing);
     with_storage()?.reconcile_sync_peers(&live).map_err(|e| e.to_string())?;
     with_storage()?.finish_sync(Utc::now().timestamp()).map_err(|e| e.to_string())?;

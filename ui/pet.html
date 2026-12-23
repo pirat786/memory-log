@@ -1190,7 +1190,7 @@
               frame = Math.floor(now / 260) % 2 === 0 ? 10 : 11;
               spriteRot = Math.sin(now / 140) * 2.8;
               if (Math.random() < 1.4 * dt) spawnParticle("✨", "#38bdf8", 12);
-            } else if (Math.abs(actualMoved) > 0.15) {
+            } else if (baseSpd > 0 && (Math.abs(actualMoved) > 0.01 || Math.abs(moved) > 0.005)) {
               const g = applyGait(actualMoved, scale, isBusy || baseSpd >= 90);
               frame = g.frame;
               spriteTxY += g.txY;

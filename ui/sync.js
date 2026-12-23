@@ -71,6 +71,7 @@ async function refreshSync() {
   const previousScope = deviceScope;
   syncInfo = info;
   if (!previous) $("syncDeviceName").value = info.device.label;
+  $("syncClipboard").checked = Boolean(info.sync_clipboard);
   const needsLogin = !info.enabled || ["sync.reauth", "sync.bad_client"].includes(info.error);
   const canConnect = needsLogin && info.configured_client;
   const status = $("syncStatus");
@@ -170,6 +171,10 @@ function initSyncControls() {
     } else if (e.submitter?.id === "syncConnect" && syncInfo?.configured_client) {
       connectGoogle(label, $("syncHistory").checked);
     }
+  };
+  $("syncClipboard").onchange = (e) => {
+    const enabled = Boolean(e.target.checked);
+    syncAction(() => invoke("sync_set_clipboard", { enabled }));
   };
   $("syncNow").onclick = () => syncAction(() => invoke("sync_now"));
   $("syncDisconnect").onclick = () => {

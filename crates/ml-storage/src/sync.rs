@@ -24,6 +24,14 @@ pub struct Link {
     pub since: i64,
     pub enabled: bool,
     pub synced_at: Option<i64>,
+    pub sync_clipboard: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ClipShard {
+    pub protocol: u32,
+    pub device: String,
+    pub clips: Vec<ml_core::ClipEntry>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,12 +70,18 @@ impl Storage {
     }
 
     pub fn sync_link(&self) -> Result<Link> {
-        Ok(self.conn.query_row("SELECT device, label, account, email, since, enabled, synced_at FROM sync_link WHERE id = 1", [], |r| {
+        Ok(self.conn.query_row("SELECT device, label, account, email, since, enabled, synced_at, sync_clipboard FROM sync_link WHERE id = 1", [], |r| {
             Ok(Link {
                 device: Device { id: r.get(0)?, label: r.get(1)? },
                 account: r.get(2)?, email: r.get(3)?, since: r.get(4)?, enabled: r.get(5)?, synced_at: r.get(6)?,
+                sync_clipboard: r.get(7)?,
             })
         })?)
+    }
+
+    pub fn set_sync_clipboard(&self, enabled: bool) -> Result<()> {
+        self.conn.execute("UPDATE sync_link SET sync_clipboard = ?1 WHERE id = 1", params![enabled as i64])?;
+        Ok(())
     }
 
     pub fn enable_sync(&self, account: &str, email: &str, label: &str, include_history: bool, now: i64) -> Result<()> {

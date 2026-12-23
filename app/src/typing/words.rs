@@ -272,20 +272,6 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
                 clean_words[i] = chosen.to_owned();
             }
         }
-        if resolved.len() >= 4 {
-            let word_refs: Vec<&str> = clean_words.iter().map(String::as_str).collect();
-            let commas = ml_neural::comma_positions(&word_refs, 0.95);
-            for (i, put_comma) in commas.into_iter().enumerate() {
-                if put_comma
-                    && !resolved[i].1.is_empty()
-                    && !resolved[i]
-                        .0
-                        .ends_with([',', '.', '!', '?', ':', ';', '-'])
-                {
-                    resolved[i].0.push(',');
-                }
-            }
-        }
     }
     for (word, space, _) in resolved {
         output.push_str(&word);
@@ -694,13 +680,13 @@ mod tests {
             ("он назвад цену", "он назвал цену"),
             ("сделал шаг назвад", "сделал шаг назад"),
             ("он пивет код на ноутбуке", "он пишет код на ноутбуке"),
-            (
-                "Когда перемещаешь блоки то они меняются местами",
-                "Когда перемещаешь блоки, то они меняются местами",
-            ),
         ] {
             assert_eq!(suggest(&cfg, src).map(|s| s.text), Some(dst.to_string()), "{src}");
         }
+        assert!(
+            suggest(&cfg, "Когда перемещаешь блоки то они меняются местами").is_none(),
+            "automatic comma insertion should stay disabled"
+        );
         assert_eq!(suggest(&cfg, "rfr дела").map(|s| s.text), Some("как дела".to_string()));
         assert_eq!(
             suggest(&cfg, "пропускаектся").map(|s| s.text),

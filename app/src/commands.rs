@@ -62,6 +62,11 @@ pub fn sync_rename(state: Shared, label: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn sync_set_clipboard(state: Shared, enabled: bool) -> Result<(), String> {
+    cloud::set_clipboard(&state, enabled)
+}
+
+#[tauri::command]
 pub fn sync_now(state: Shared) {
     state.sync.wake();
 }

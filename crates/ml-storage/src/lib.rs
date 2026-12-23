@@ -29,6 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/012_clipboard_images.sql"),
     include_str!("../migrations/013_urls.sql"),
     include_str!("../migrations/014_intervals_and_proc_names.sql"),
+    include_str!("../migrations/015_sync_clipboard.sql"),
 ];
 const ADD_IDLE_SECONDS: &str = include_str!("../migrations/007_idle_secs.sql");
 const ACTIVITY_SCHEMA_VERSION: usize = 8;
