@@ -27,14 +27,13 @@
     }
     .menu {
       position: absolute;
-      top: 4px;
+      top: 6px;
       left: 50%;
       transform: translateX(-50%);
-      width: 154px;
       display: flex;
-      flex-direction: column;
+      flex-direction: row;
       align-items: center;
-      gap: 3px;
+      gap: 4px;
       padding: 4px 5px;
       border-radius: 12px;
       background: rgba(18, 22, 32, .96);
@@ -42,23 +41,16 @@
       box-shadow: 0 4px 12px rgba(0, 0, 0, .48);
       z-index: 12;
     }
-    .menu-row {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 2px;
-      width: 100%;
-    }
     .menu[hidden] { display: none; }
     .menu button {
-      width: 23px;
-      height: 23px;
+      width: 28px;
+      height: 28px;
       padding: 0;
       border: 1px solid transparent;
-      border-radius: 7px;
-      background: rgba(255, 255, 255, .04);
+      border-radius: 8px;
+      background: rgba(255, 255, 255, .05);
       color: #eef2ff;
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 700;
       line-height: 1;
       cursor: pointer;
@@ -70,20 +62,6 @@
       background: rgba(129, 140, 248, .28);
       border-color: rgba(129, 140, 248, .55);
       transform: translateY(-1px);
-    }
-    .menu button.active {
-      background: rgba(129, 140, 248, .42);
-      border-color: rgba(165, 180, 252, .85);
-      color: #fff;
-    }
-    .menu button svg {
-      width: 13px;
-      height: 13px;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 1.8;
-      stroke-linecap: round;
-      stroke-linejoin: round;
     }
     .stage:has(.menu:not([hidden])) .bubble,
     .stage:has(.menu:not([hidden])) .busy-tag { opacity: 0 !important; }
@@ -243,26 +221,9 @@
 <body>
   <div id="stage" class="stage">
     <div id="menu" class="menu" hidden>
-      <div class="menu-row">
-        <button id="actFeed" type="button" title="Угостить рыбкой">🐟</button>
-        <button id="actPlay" type="button" title="Поиграть с клубком">🧶</button>
-        <button id="actMonitor" type="button" title="Перепрыгнуть на другой монитор" hidden>🖥️</button>
-        <button id="actSleep" type="button" title="Дремать / разбудить">💤</button>
-        <button id="actOpen" type="button" title="Открыть Memory Log">📊</button>
-        <button id="actHide" type="button" title="Скрыть котика">✕</button>
-      </div>
-      <div class="menu-row">
-        <button id="actSkin" type="button" title="Сменить окрас">🎨</button>
-        <button id="actSize" type="button" title="Размер (S / M / L)">M</button>
-        <button id="actChase" type="button" title="Охота за курсором">🖱️</button>
-        <button id="actPerch" type="button" title="Сидеть на краю активного окна" aria-label="Сидеть на краю окна">
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="2" y="3" width="12" height="10" rx="1.8"/>
-            <line x1="2" y1="6.5" x2="14" y2="6.5"/>
-          </svg>
-        </button>
-        <button id="actFsHide" type="button" title="Прятаться в полноэкранных окнах">🙈</button>
-      </div>
+      <button id="actSkin" type="button" title="Сменить окрас">🎨</button>
+      <button id="actSize" type="button" title="Размер (S / M / L)">M</button>
+      <button id="actHide" type="button" title="Скрыть котика">✕</button>
     </div>
     <div id="particles" class="particles"></div>
     <span id="toy" class="toy" hidden></span>
@@ -292,13 +253,8 @@
     const toyEl = document.getElementById("toy");
     const menu = document.getElementById("menu");
     const catShadow = document.getElementById("catShadow");
-    const actMonitor = document.getElementById("actMonitor");
-    const actSleep = document.getElementById("actSleep");
     const actSkin = document.getElementById("actSkin");
     const actSize = document.getElementById("actSize");
-    const actChase = document.getElementById("actChase");
-    const actPerch = document.getElementById("actPerch");
-    const actFsHide = document.getElementById("actFsHide");
 
     const SKINS = [
       { id: "lavender", label: "сиреневый" },
@@ -316,9 +272,11 @@
 
     let skinIdx = Math.max(0, SKINS.findIndex((s) => s.id === localStorage.getItem("petSkin")));
     let sizeIdx = Math.max(0, SIZES.findIndex((s) => s.id === (localStorage.getItem("petSize") || "M")));
-    let chaseEnabled = localStorage.getItem("petChase") === "1";
-    let perchEnabled = localStorage.getItem("petPerch") === "1";
-    let fsHideEnabled = localStorage.getItem("petFsHide") !== "0"; // по умолчанию вкл
+    const fsHideEnabled = true;
+    let chaseEnabled = false;
+    let perchEnabled = false;
+    let autoMode = "walk";
+    let autoUntil = performance.now() + 5000;
     let isFullscreen = false;
     let envCursor = null;
     let envActiveRect = null;
@@ -340,9 +298,6 @@
       actSize.textContent = sz.id;
       actSize.title = `Размер: ${sz.id}`;
 
-      actChase.classList.toggle("active", chaseEnabled);
-      actPerch.classList.toggle("active", perchEnabled);
-      actFsHide.classList.toggle("active", fsHideEnabled);
       stage.classList.toggle("fs-hidden", fsHideEnabled && isFullscreen);
     }
     applyAppearance();
@@ -625,14 +580,121 @@
       setTimeout(() => p.remove(), 950);
     }
 
-    function wakeUp() {
+    function wakeUp(say = true) {
       if (!manualSleep) return;
       manualSleep = false;
-      actSleep.textContent = "💤";
       cat.classList.remove("sleep");
       stretchUntil = performance.now() + 550;
+      autoMode = "walk";
+      autoUntil = performance.now() + 4000 + Math.random() * 5000;
       wakeLoop();
-      showBubble("проснулся! ☀️");
+      if (say) showBubble("проснулся! ☀️");
+    }
+
+    function pickNextAction(now) {
+      if (isPaused || isBusy || dragging || falling || toy || !menu.hidden) return;
+      if (manualSleep) {
+        wakeUp(false);
+        return;
+      }
+      const night = isLateNight();
+      const canPerch = Boolean(envActiveRect) && (() => {
+        const prev = perchEnabled;
+        perchEnabled = true;
+        const ok = Boolean(getPerchTarget());
+        perchEnabled = prev;
+        return ok;
+      })();
+      const curMon = currentMonitor();
+      const cursorOnMon = Boolean(envCursor)
+        && envCursor[0] >= curMon.min_x && envCursor[0] <= curMon.max_x + 160 * (curMon.scale || 1)
+        && envCursor[1] >= curMon.top_y && envCursor[1] <= curMon.floor_y + 128 * (curMon.scale || 1);
+
+      const pool = [
+        { act: "walk", w: night ? 20 : 30 },
+        { act: "rest", w: night ? 22 : 18 },
+        { act: "groom", w: 12 },
+        { act: "yawn", w: night ? 18 : 7 },
+        { act: "nap", w: night ? 32 : 12 },
+        { act: "play", w: night ? 3 : 10 },
+        { act: "snack", w: night ? 4 : 9 },
+        { act: "zoomies", w: night ? 2 : 7 },
+      ];
+      if (canPerch) pool.push({ act: "perch", w: 14 });
+      if (cursorOnMon && !night) pool.push({ act: "chase", w: 11 });
+      if (monitors.length > 1) pool.push({ act: "hop", w: 8 });
+
+      const total = pool.reduce((sum, item) => sum + item.w, 0);
+      let roll = Math.random() * total;
+      let chosen = "walk";
+      for (const item of pool) {
+        roll -= item.w;
+        if (roll <= 0) { chosen = item.act; break; }
+      }
+
+      chaseEnabled = false;
+      perchEnabled = false;
+      idleUntil = 0;
+
+      if (chosen === "walk") {
+        autoMode = "walk";
+        if (Math.random() < 0.45) setDir(-dir);
+        autoUntil = now + (3500 + Math.random() * 5500);
+      } else if (chosen === "rest") {
+        autoMode = "rest";
+        idleUntil = now + (3000 + Math.random() * 4500);
+        autoUntil = idleUntil;
+      } else if (chosen === "groom") {
+        autoMode = "groom";
+        groomUntil = now + (2200 + Math.random() * 1400);
+        idleUntil = groomUntil + 600;
+        autoUntil = idleUntil;
+      } else if (chosen === "yawn") {
+        autoMode = "yawn";
+        yawnUntil = now + 1100;
+        idleUntil = yawnUntil + 1200;
+        autoUntil = idleUntil;
+      } else if (chosen === "nap") {
+        autoMode = "nap";
+        manualSleep = true;
+        cat.classList.add("sleep");
+        autoUntil = now + (night ? 22000 : 12000) + Math.random() * 14000;
+        showBubble("вздремну… zZ", 1400);
+      } else if (chosen === "play") {
+        autoMode = "play";
+        startYarnPlay();
+        autoUntil = now + 7500;
+      } else if (chosen === "snack") {
+        autoMode = "snack";
+        spawnFish();
+        autoUntil = now + 5500;
+      } else if (chosen === "zoomies") {
+        autoMode = "zoomies";
+        if (Math.random() < 0.5) setDir(-dir);
+        zoomiesUntil = now + (2000 + Math.random() * 1800);
+        autoUntil = zoomiesUntil;
+        showBubble("тыгыдык! 💨", 1300);
+        spawnParticle("💨", "#94a3b8");
+      } else if (chosen === "chase") {
+        autoMode = "chase";
+        chaseEnabled = true;
+        autoUntil = now + (4500 + Math.random() * 4000);
+        clearTimeout(envTimer);
+        pollEnv();
+        showBubble("поймаю курсор!", 1200);
+      } else if (chosen === "perch") {
+        autoMode = "perch";
+        perchEnabled = true;
+        autoUntil = now + (9000 + Math.random() * 9000);
+        clearTimeout(envTimer);
+        pollEnv();
+        showBubble("полежу на окне~", 1300);
+      } else if (chosen === "hop") {
+        autoMode = "hop";
+        hopToNextMonitor();
+        autoUntil = now + 2600;
+      }
+      wakeLoop();
     }
 
     function spawnFish() {
@@ -731,7 +793,6 @@
         ]);
         if (Array.isArray(ms) && ms.length > 0) {
           monitors = ms;
-          actMonitor.hidden = monitors.length < 2;
           const hit = monitorAt(x, winY);
           activeMonIdx = hit.idx;
           if (!dragging && !falling) {
@@ -788,10 +849,10 @@
       } catch {}
     }
 
-    // Опрос курсора / активного окна / полноэкранного режима только когда включены соответствующие опции.
+    // Периодический опрос курсора / активного окна / полноэкранного режима.
     let envTimer = null;
     async function pollEnv() {
-      if (!document.hidden && (chaseEnabled || perchEnabled || fsHideEnabled)) {
+      if (!document.hidden) {
         try {
           const env = await invoke("pet_env");
           envCursor = env.cursor || null;
@@ -803,7 +864,7 @@
           }
         } catch {}
       }
-      const nextMs = chaseEnabled ? 120 : (perchEnabled || fsHideEnabled ? 900 : 3000);
+      const nextMs = chaseEnabled ? 150 : (perchEnabled ? 800 : 1200);
       envTimer = setTimeout(pollEnv, nextMs);
     }
     pollEnv();
@@ -899,6 +960,9 @@
       lastRafAt = now;
 
       if (!document.hidden && !(fsHideEnabled && isFullscreen)) {
+        if (now >= autoUntil) {
+          pickNextAction(now);
+        }
         const curMon = currentMonitor();
         const scale = curMon.scale || window.devicePixelRatio || 1;
         const floorY = targetFloorY();
@@ -1414,11 +1478,9 @@
       }, 210);
     });
 
-    // Контекстное меню по ПКМ.
+    // Контекстное меню по ПКМ: цвет, размер, скрыть.
     stage.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      actSleep.textContent = manualSleep ? "☀️" : "💤";
-      actMonitor.hidden = monitors.length < 2;
       menu.hidden = !menu.hidden;
       if (!menu.hidden) {
         currentSpeed = 0;
@@ -1433,9 +1495,6 @@
         wakeLoop();
       }
     });
-    document.getElementById("actFeed").onclick = spawnFish;
-    document.getElementById("actPlay").onclick = startYarnPlay;
-    actMonitor.onclick = hopToNextMonitor;
     actSkin.onclick = () => {
       skinIdx = (skinIdx + 1) % SKINS.length;
       localStorage.setItem("petSkin", SKINS[skinIdx].id);
@@ -1447,44 +1506,6 @@
       localStorage.setItem("petSize", SIZES[sizeIdx].id);
       applyAppearance();
       showBubble(`размер: ${SIZES[sizeIdx].id}`, 1000);
-    };
-    actChase.onclick = () => {
-      chaseEnabled = !chaseEnabled;
-      localStorage.setItem("petChase", chaseEnabled ? "1" : "0");
-      applyAppearance();
-      if (chaseEnabled) { wakeUp(); idleUntil = 0; wakeLoop(); }
-      showBubble(chaseEnabled ? "охота за мышкой! 🖱️" : "отдыхаю от охоты", 1200);
-    };
-    actPerch.onclick = () => {
-      perchEnabled = !perchEnabled;
-      localStorage.setItem("petPerch", perchEnabled ? "1" : "0");
-      applyAppearance();
-      idleUntil = 0;
-      clearTimeout(envTimer);
-      pollEnv();
-      wakeLoop();
-      showBubble(perchEnabled ? "лезу на окно! 🪟" : "обратно на панель", 1200);
-    };
-    actFsHide.onclick = () => {
-      fsHideEnabled = !fsHideEnabled;
-      localStorage.setItem("petFsHide", fsHideEnabled ? "1" : "0");
-      applyAppearance();
-      showBubble(fsHideEnabled ? "прячусь в полноэкране" : "всегда на виду", 1200);
-    };
-    actSleep.onclick = () => {
-      menu.hidden = true;
-      if (manualSleep) {
-        wakeUp();
-      } else {
-        manualSleep = true;
-        actSleep.textContent = "☀️";
-        cat.classList.add("sleep");
-        showBubble("спать… zZ", 1200);
-      }
-    };
-    document.getElementById("actOpen").onclick = () => {
-      menu.hidden = true;
-      invoke("show_main_window");
     };
     document.getElementById("actHide").onclick = () => {
       menu.hidden = true;
