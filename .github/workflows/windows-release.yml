@@ -84,7 +84,7 @@ jobs:
         with:
           key: windows-release
       - name: Sync workspace version in Cargo.lock
-        run: cargo update --workspace --offline
+        run: cargo update --workspace
       - name: Test release source
         run: cargo test --workspace --locked
       - name: Cache JPEG XL tools
