@@ -376,6 +376,78 @@ fn swapped_neighbor(chars: &[char]) -> Option<&'static str> {
     found
 }
 
+// A run of three identical keys can hide either a single or a doubled letter.
+// Check both spellings rather than arbitrarily shortening the run.
+pub(super) fn repeated_keys(chars: &[char], start: usize) -> Option<&'static str> {
+    let letter = chars[start];
+    let end = start + chars[start..].iter().take_while(|&&c| c == letter).count();
+    // Long runs, stretched vowels and word endings often express emphasis in chat.
+    if start == 0 || end == chars.len() || end - start != 3 || "аеёиоуыэюя".contains(letter) {
+        return None;
+    }
+    let mut found = None;
+    for keep in 1..=2 {
+        let candidate: String = chars[..start + keep].iter().chain(&chars[end..]).collect();
+        if let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate.as_str()) {
+            if freq >= 380 && candidate.chars().count() >= 5 {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(entry);
+            }
+        }
+    }
+    found
+}
+
+// Two independent slips: an adjacent swap and a vowel confusion or nearby key.
+// Limit the search to short words with an intact first letter and a unique answer.
+pub(super) fn swap_and_substitute(mut letters: Vec<char>) -> Option<&'static str> {
+    let rare = rarest_trigram(&letters);
+    if !(6..=12).contains(&letters.len()) || rare > 10 {
+        return None;
+    }
+    static SUBSTITUTIONS: LazyLock<HashMap<char, Vec<char>>> = LazyLock::new(|| {
+        ('а'..='я').chain(['ё']).map(|a| {
+            let alternatives = ('а'..='я').chain(['ё'])
+                .filter(|&b| is_orthographic_pair(a, b) || is_adjacent(a, b))
+                .collect();
+            (a, alternatives)
+        }).collect()
+    });
+    let mut found = None;
+    let mut candidate = String::with_capacity(2 * letters.len());
+    for pos in 1..letters.len() - 1 {
+        let original = letters[pos];
+        for &ch in SUBSTITUTIONS.get(&original)? {
+            // With plausible trigrams a keyboard neighbor alone is weak evidence.
+            if rare > 2 && !is_orthographic_pair(original, ch) {
+                continue;
+            }
+            letters[pos] = ch;
+            for swap in 1..letters.len() - 1 {
+                if pos == swap || pos == swap + 1 || letters[swap] == letters[swap + 1] {
+                    continue;
+                }
+                letters.swap(swap, swap + 1);
+                candidate.clear();
+                candidate.extend(&letters);
+                letters.swap(swap, swap + 1);
+                if let Some((&entry, &freq)) = DICTIONARY.get_key_value(candidate.as_str()) {
+                    if freq >= if rare <= 2 { 430 } else { 500 } {
+                        if found.is_some_and(|other| other != entry) {
+                            return None;
+                        }
+                        found = Some(entry);
+                    }
+                }
+            }
+        }
+        letters[pos] = original;
+    }
+    found
+}
+
 fn rank_two_edits(chars: &[char]) -> Option<&'static str> {
     if !(7..=24).contains(&chars.len()) {
         return None;

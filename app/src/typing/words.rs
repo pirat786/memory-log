@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 fn is_english(word: &str) -> bool {
     static INDEX: LazyLock<std::collections::HashSet<&'static str>> =
         LazyLock::new(|| super::russian::en_words().lines().collect());
-    INDEX.contains(word)
+    // CTR is a common metric, but the same keys spell the Russian abbreviation "сек".
+    word.trim_end_matches([',', '.', ';']) == "ctr" || INDEX.contains(word)
 }
 
 pub(super) struct Suggestion {
@@ -38,6 +39,25 @@ pub(super) fn unchanged_edges(before: &str, after: &str) -> (usize, usize) {
 }
 const EN_RU_PUNCT: &str = "[];',.`{}:\"<>~";
 
+// A punctuation key may finish a Russian word. Keep the whole key sequence
+// when stripping it would only match a rare word and the ending is plausible.
+fn layout_match(source: &str, decoded: &str) -> bool {
+    use super::russian::{contains, frequency, rarest_trigram};
+    if contains(decoded) {
+        return true;
+    }
+    let Some(stem) = source.strip_suffix(|c| EN_RU_PUNCT.contains(c)) else {
+        return false;
+    };
+    if stem.len() < 3 || is_english(stem) {
+        return false;
+    }
+    let mut letters = decoded.chars();
+    letters.next_back();
+    matches!(frequency(letters.as_str()), 1..=299)
+        && rarest_trigram(&decoded.chars().collect::<Vec<_>>()) >= 2
+}
+
 fn is_en_ru_layout_word(word: &str) -> bool {
     let mut has_alpha = false;
     for c in word.chars() {
@@ -51,11 +71,11 @@ fn is_en_ru_layout_word(word: &str) -> bool {
         return false;
     }
     let lower = word.to_ascii_lowercase();
-    if lower.bytes().all(|b| b.is_ascii_lowercase()) && lower.len() > 1 && is_english(&lower) {
+    if lower.len() > 1 && is_english(&lower) {
         return false;
     }
     let decoded = fix_keyboard_layout_with_target(word).0.to_lowercase();
-    decoded.chars().all(|c| matches!(c, 'а'..='я' | 'ё')) && super::russian::contains(&decoded)
+    decoded.chars().all(|c| matches!(c, 'а'..='я' | 'ё')) && layout_match(&lower, &decoded)
 }
 
 // An isolated "yt" is ambiguous. Include short words only next to a
@@ -80,7 +100,7 @@ fn layout_span(text: &str) -> Option<&str> {
             break;
         }
         let decoded = fix_keyboard_layout_with_target(&lower).0.to_lowercase();
-        if super::russian::contains(&decoded) {
+        if layout_match(&lower, &decoded) {
             strong += usize::from(
                 token.len() >= 5
                     || (token.len() >= 4 && token.chars().any(|c| EN_RU_PUNCT.contains(c))),
@@ -385,9 +405,14 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
             });
         }
     }
-    let body = word
-        .trim_start_matches(['«', '“', '('])
-        .trim_end_matches(['.', ',', '!', '?', ':', ';', '»', '”', ')']);
+    // Recheck the layout after removing each mark: the previous one may be a letter.
+    let mut body = word.trim_start_matches(['«', '“', '(']);
+    while let Some(shorter) = body.strip_suffix(['.', ',', '!', '?', ':', ';', '»', '”', ')']) {
+        if body != word && body.len() >= 4 && is_en_ru_layout_word(body) {
+            break;
+        }
+        body = shorter;
+    }
     let keep_trailing_dot = word.contains(char::is_whitespace)
         && word
             .split_whitespace()
@@ -494,8 +519,11 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
         return replace(case(other), Some(target), valid == Some(false));
     }
     if ru {
-        if let Some((s, auto)) = super::rerank::lexical(&lower).filter(|(s, _)| !excluded(s)) {
-            return replace(case(s.to_owned()), None, auto);
+        if let Some((s, auto)) = super::rerank::spelling(&lower) {
+            if excluded(&s) || s.split_whitespace().any(excluded) {
+                return None;
+            }
+            return replace(case(s), None, auto);
         }
     }
     // Only Russian spelling is corrected. Latin input is checked for wrong layout above.
@@ -515,21 +543,49 @@ fn system_check(_: &str, _: bool) -> (Option<bool>, Option<String>) {
 }
 
 #[cfg(windows)]
-fn system_check(word: &str, ru: bool) -> (Option<bool>, Option<String>) {
-    use windows::core::{w, HSTRING, PWSTR};
-    use windows::Win32::Globalization::{ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory};
+type Checkers = [Option<windows::Win32::Globalization::ISpellChecker>; 2];
+
+#[cfg(windows)]
+thread_local! {
+    static CHECKERS: std::cell::RefCell<Option<Checkers>> = const { std::cell::RefCell::new(None) };
+}
+
+// Release spell checkers before Windows unloads their COM server at thread exit.
+// Only the long-running worker needs to cache them between corrections.
+#[cfg(windows)]
+pub(super) fn with_spell_cache<T>(run: impl FnOnce() -> T) -> T {
+    use windows::core::w;
+    use windows::Win32::Globalization::{ISpellCheckerFactory, SpellCheckerFactory};
     use windows::Win32::System::Com::*;
-    thread_local! {
-        static CHECKERS: [Option<ISpellChecker>; 2] = unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let factory: Option<ISpellCheckerFactory> =
-                CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok();
-            [w!("en-US"), w!("ru-RU")].map(|lang| factory.as_ref()?.CreateSpellChecker(lang).ok())
-        };
+    if CHECKERS.with_borrow(Option::is_some) {
+        return run();
     }
-    CHECKERS
-        .with(|items| unsafe {
-            let checker = items[ru as usize].as_ref()?;
+    struct Scope(bool);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            CHECKERS.take();
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _scope = Scope(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+    let items = unsafe {
+        let factory: Option<ISpellCheckerFactory> =
+            CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok();
+        [w!("en-US"), w!("ru-RU")].map(|lang| factory.as_ref()?.CreateSpellChecker(lang).ok())
+    };
+    CHECKERS.set(Some(items));
+    run()
+}
+
+#[cfg(windows)]
+fn system_check(word: &str, ru: bool) -> (Option<bool>, Option<String>) {
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    with_spell_cache(|| {
+        CHECKERS.with_borrow(|items| unsafe {
+            let checker = items.as_ref()?[ru as usize].as_ref()?;
             let word = HSTRING::from(word);
             let mut error = None;
             checker.Check(&word).ok()?.Next(&mut error).ok().ok()?;
@@ -550,6 +606,7 @@ fn system_check(word: &str, ru: bool) -> (Option<bool>, Option<String>) {
             Some((Some(false), suggestion))
         })
         .unwrap_or_default()
+    })
 }
 
 #[cfg(test)]

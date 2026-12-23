@@ -143,7 +143,7 @@ pub(super) fn configure(state: &Arc<AppState>) {
         let _ = ready.send(windows::Win32::System::Threading::GetCurrentThreadId());
         let _ = send.try_send(Change::Focus(GetForegroundWindow().0 as isize));
         let tx = send.clone();
-        std::thread::spawn(move || worker(state, events, tx));
+        std::thread::spawn(move || super::words::with_spell_cache(|| worker(state, events, tx)));
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);

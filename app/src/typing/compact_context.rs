@@ -26,7 +26,7 @@ static COUNTS: LazyLock<Vec<u64>> = LazyLock::new(|| {
         .collect()
 });
 
-fn frequency(parts: &[&str]) -> f64 {
+pub(super) fn frequency(parts: &[&str]) -> f64 {
     // The low byte stores a quantized log count, with a sorted FNV fingerprint above it.
     let hash = parts
         .iter()

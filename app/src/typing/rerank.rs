@@ -208,6 +208,62 @@ pub(super) fn lexical(input: &str) -> Prediction {
     Some((if accepted { word } else { original }, accepted))
 }
 
+#[cfg(not(feature = "rubert"))]
+fn missing_space(word: &str) -> Option<String> {
+    let mut result = None;
+    for (pos, _) in word.char_indices().skip(3) {
+        let (left, right) = word.split_at(pos);
+        if right.chars().count() < 3 {
+            break;
+        }
+        // Require two independently common words and at least twelve observations
+        // of this exact phrase. A legal split alone is too weak for autocorrection.
+        if russian::frequency(left) >= 400 && russian::frequency(right) >= 400
+            && compact_context::frequency(&[left, " ", right]) >= 31.0 / 12.0
+        {
+            if result.is_some() {
+                return None;
+            }
+            result = Some(format!("{left} {right}"));
+        }
+    }
+    result
+}
+
+// Prefer direct evidence of a stuck key or a missing space over a spelling guess.
+// For a swap plus substitution, defer to any confident single-edit candidate.
+pub(super) fn spelling(word: &str) -> Option<(String, bool)> {
+    let chars: Vec<_> = word.chars().collect();
+    let eligible = (6..=24).contains(&chars.len())
+        && chars.iter().all(|c| matches!(c, 'а'..='я' | 'ё'))
+        && !russian::contains(word) && !attested(&chars);
+    if eligible {
+        if let Some(pos) = chars.windows(3).position(|w| w[0] == w[1] && w[1] == w[2]) {
+            if let Some(fixed) = russian::repeated_keys(&chars, pos) {
+                return Some((fixed.to_owned(), true));
+            }
+            // Preserve a valid double consonant when the user pressed it three times.
+            if let Some((fixed, true)) = lexical(word) {
+                if fixed.chars().eq(chars[..pos].iter().chain(&chars[pos + 1..]).copied()) {
+                    return Some((fixed.to_owned(), true));
+                }
+            }
+            return None;
+        }
+        #[cfg(not(feature = "rubert"))]
+        if let Some(split) = missing_space(word) {
+            return Some((split, true));
+        }
+    }
+    let prior = lexical(word);
+    if eligible && !prior.is_some_and(|(_, auto)| auto) {
+        if let Some(fixed) = russian::swap_and_substitute(chars) {
+            return Some((fixed.to_owned(), true));
+        }
+    }
+    prior.map(|(candidate, auto)| (candidate.to_owned(), auto))
+}
+
 pub(super) fn contextual_choice(words: &[&str], i: usize) -> Option<&'static str> {
     #[cfg(not(feature = "rubert"))]
     return compact_context::choose(words, i);

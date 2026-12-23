@@ -217,6 +217,53 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn preserves_ctr_and_decodes_rutube_with_comma_key() {
+        let cfg = Settings::default();
+        for src in ["ctr ", "CTR ", "ctr, ", "мой ctr ", "проверка CTR. ", "hello, ", "world. "] {
+            assert!(desktop::plan(&cfg, src, false).is_none(), "{src}");
+        }
+        for (src, expected) in [
+            ("hene,", "рутуб"),
+            ("hene, ", "рутуб "),
+            ("Hene, ", "Рутуб "),
+            ("открой hene, ", "открой рутуб "),
+            (".ne, ", "ютуб "),
+            ("k.,k. ", "люблю "),
+            ("hene,! ", "рутуб! "),
+            ("cgfcb,j, ", "спасибо, "),
+            ("gjrf. ", "пока. "),
+            ("ghbdtn, ", "привет, "),
+        ] {
+            assert_eq!(desktop::plan(&cfg, src, false).map(|p| p.text), Some(expected.into()), "{src}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repeated_keys_double_slips_and_missing_spaces() {
+        let mut cfg = Settings::default();
+        for (src, expected) in [
+            ("привввет ", "привет "),
+            ("превте ", "привет "),
+            ("спасссибо ", "спасибо "),
+            #[cfg(not(feature = "rubert"))]
+            ("Какдела? ", "Как дела? "),
+            #[cfg(not(feature = "rubert"))]
+            ("добрыйдень ", "добрый день "),
+            #[cfg(not(feature = "rubert"))]
+            ("потомучто ", "потому что "),
+        ] {
+            assert_eq!(desktop::plan(&cfg, src, false).map(|p| p.text), Some(expected.into()), "{src}");
+        }
+        for src in ["сегодня ", "самолёт ", "программист ", "при этом ", "рутуб ", "ооочень ", "классссс "] {
+            assert!(desktop::plan(&cfg, src, false).is_none(), "{src}");
+        }
+        cfg.spelling = false;
+        assert!(desktop::plan(&cfg, "какдела ", false).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn corrects_chat_and_native_text() {
         let cfg = Settings::default();
         for word in ["ghbdtn", "ghbdtn "] {

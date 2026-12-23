@@ -69,7 +69,8 @@ fn compare(out: &mut impl Write, ablation: bool) -> io::Result<()> {
                             let best = best.or_else(|| rerank::contextual::<false>(&words, *i));
                             best
                         };
-                        let combined = lexical.or_else(|| rerank::contextual_choice(&words, *i));
+                        let combined = rerank::spelling(src).filter(|p| p.1).map(|p| p.0)
+                            .or_else(|| rerank::contextual_choice(&words, *i).map(str::to_owned));
                         (base, combined)
                     })
                     .collect::<Vec<_>>()
