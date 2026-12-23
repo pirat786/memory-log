@@ -305,6 +305,16 @@ pub fn pet_bounds(app: AppHandle) -> (i32, i32, i32) {
 }
 
 #[tauri::command]
+pub fn pet_monitors(app: AppHandle) -> Vec<crate::window::PetMonitor> {
+    crate::window::pet_monitors(&app)
+}
+
+#[tauri::command]
+pub fn pet_env(app: AppHandle) -> crate::window::PetEnv {
+    crate::window::pet_env(&app)
+}
+
+#[tauri::command]
 pub fn pet_move(app: AppHandle, x: i32, y: i32) {
     crate::window::move_pet(&app, x, y);
 }

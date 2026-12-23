@@ -26,14 +26,41 @@ fn system_tick(state: &AppState) -> Duration {
     if state.inactive.load(Ordering::Relaxed) { Duration::from_secs(30) } else { SYSTEM_TICK }
 }
 
-// Keep a heartbeat well below MAX_GAP_SECS. A transition is always written immediately.
-fn should_record(last: &Option<(i64, Option<ml_core::Sample>)>, current: &Option<ml_core::Sample>, ts: i64) -> bool {
-    let Some((previous_ts, previous)) = last else { return true };
-    if !(0..15).contains(&(ts - previous_ts)) { return true; }
-    match (previous, current) {
-        (None, None) => false,
-        (Some(a), Some(b)) => a.app != b.app || a.title != b.title || a.url != b.url,
-        _ => true,
+// Если окно/простой не менялись в пределах одного UTC-дня и MAX_GAP_SECS, продлеваем существующую строку.
+const DAY_SECONDS: i64 = 86_400;
+const EXTEND_EVERY_SECS: i64 = 15;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RecordAction {
+    Insert,
+    Extend(i64),
+    Skip,
+}
+
+fn decide_record(
+    last: &Option<(i64, i64, i64, Option<ml_core::Sample>)>,
+    current: &Option<ml_core::Sample>,
+    ts: i64,
+) -> RecordAction {
+    let Some((rowid, start_ts, previous_ts, previous)) = last else { return RecordAction::Insert };
+    if start_ts / DAY_SECONDS != ts / DAY_SECONDS {
+        return RecordAction::Insert;
+    }
+    let delta = ts - *previous_ts;
+    if !(0..=ml_core::sessions::MAX_GAP_SECS).contains(&delta) {
+        return RecordAction::Insert;
+    }
+    let same = match (previous, current) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.app == b.app && a.title == b.title && a.url == b.url,
+        _ => false,
+    };
+    if !same {
+        RecordAction::Insert
+    } else if delta >= EXTEND_EVERY_SECS {
+        RecordAction::Extend(*rowid)
+    } else {
+        RecordAction::Skip
     }
 }
 
@@ -115,13 +142,22 @@ pub fn spawn(state: Arc<AppState>) {
                 }
                 let current = if idle { Some(None) } else { sample.map(Some) };
                 if let Some(current) = current {
-                    if should_record(&last_activity, &current, ts) {
-                        if let Some(window) = &current {
-                            storage.insert_sample(window).map_err(|e| e.to_string())?;
-                        } else {
-                            storage.insert_activity_idle(ts).map_err(|e| e.to_string())?;
+                    match decide_record(&last_activity, &current, ts) {
+                        RecordAction::Insert => {
+                            let rowid = if let Some(window) = &current {
+                                storage.insert_sample_id(window).map_err(|e| e.to_string())?
+                            } else {
+                                storage.insert_activity_idle_id(ts).map_err(|e| e.to_string())?
+                            };
+                            last_activity = Some((rowid, ts, ts, current));
                         }
-                        last_activity = Some((ts, current));
+                        RecordAction::Extend(rowid) => {
+                            storage.extend_sample(rowid, ts).map_err(|e| e.to_string())?;
+                            if let Some((_, _, prev_ts, _)) = &mut last_activity {
+                                *prev_ts = ts;
+                            }
+                        }
+                        RecordAction::Skip => {}
                     }
                     break_recorded = false;
                 } else {
@@ -165,23 +201,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unchanged_windows_keep_heartbeats_and_transitions() {
+    fn unchanged_windows_extend_instead_of_inserting_duplicates() {
         let sample = |ts, title: &str| Some(ml_core::Sample {
             ts, app: "app".into(), title: title.into(), idle_secs: 0, url: None,
         });
         let mut last = None;
-        let mut writes = 0;
+        let mut inserts = 0;
+        let mut extends = 0;
         for ts in (0..60).step_by(3) {
-            let current = sample(ts,"same");
-            if should_record(&last, &current, ts) {
-                last = Some((ts,current));
-                writes += 1;
+            let current = sample(ts, "same");
+            match decide_record(&last, &current, ts) {
+                RecordAction::Insert => {
+                    inserts += 1;
+                    last = Some((inserts, ts, ts, current));
+                }
+                RecordAction::Extend(_) => {
+                    extends += 1;
+                    if let Some((_, _, prev_ts, _)) = &mut last {
+                        *prev_ts = ts;
+                    }
+                }
+                RecordAction::Skip => {}
             }
         }
-        assert_eq!(writes, 4);
-        assert!(should_record(&last, &sample(57,"different"), 57));
-        assert!(should_record(&last, &None, 57));
-        assert!(should_record(&last, &sample(30,"same"), 30));
-        assert!(!should_record(&Some((54,None)), &None, 57));
+        assert_eq!(inserts, 1);
+        assert_eq!(extends, 3);
+        assert_eq!(decide_record(&last, &sample(57, "different"), 57), RecordAction::Insert);
+        assert_eq!(decide_record(&last, &None, 57), RecordAction::Insert);
+        assert_eq!(decide_record(&last, &sample(30, "same"), 30), RecordAction::Insert);
+        assert_eq!(decide_record(&Some((1, 0, 54, None)), &None, 57), RecordAction::Skip);
+        assert_eq!(decide_record(&Some((1, 0, 54, None)), &None, 70), RecordAction::Extend(1));
     }
 }

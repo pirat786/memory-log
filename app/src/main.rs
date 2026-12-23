@@ -126,6 +126,7 @@ fn main() {
             collector_loop::spawn(state.clone());
             cloud::spawn(state.clone());
             sys_tools::spawn_lock_watch();
+            window::spawn_topmost_watch(app.handle().clone());
             tray::build(app, state.clone())?;
             let restore_widget = state.widget_enabled();
             let restore_pet = state.pet_enabled();
@@ -194,6 +195,8 @@ fn main() {
             commands::toggle_pet,
             commands::pet_open,
             commands::pet_bounds,
+            commands::pet_monitors,
+            commands::pet_env,
             commands::pet_move,
             commands::pet_context,
             commands::quick_drop,

@@ -1,0 +1,12 @@
+ALTER TABLE samples ADD COLUMN end_ts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_peer_samples ADD COLUMN end_ts INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS proc_names (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT    NOT NULL UNIQUE
+);
+
+CREATE TRIGGER IF NOT EXISTS sync_sample_updated AFTER UPDATE OF end_ts ON samples BEGIN
+    INSERT INTO sync_dirty VALUES (new.ts / 86400, 1)
+    ON CONFLICT(day) DO UPDATE SET revision = revision + 1;
+END;

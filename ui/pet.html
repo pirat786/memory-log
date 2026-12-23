@@ -30,33 +30,88 @@
       top: 4px;
       left: 50%;
       transform: translateX(-50%);
+      width: 154px;
       display: flex;
+      flex-direction: column;
       align-items: center;
       gap: 3px;
-      padding: 3px 5px;
-      border-radius: 999px;
-      background: rgba(20, 24, 34, .94);
-      border: 1px solid rgba(129, 140, 248, .45);
-      box-shadow: 0 3px 10px rgba(0, 0, 0, .4);
-      z-index: 10;
+      padding: 4px 5px;
+      border-radius: 12px;
+      background: rgba(18, 22, 32, .96);
+      border: 1px solid rgba(129, 140, 248, .5);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, .48);
+      z-index: 12;
+    }
+    .menu-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      width: 100%;
     }
     .menu[hidden] { display: none; }
     .menu button {
-      width: 22px;
-      height: 22px;
+      width: 23px;
+      height: 23px;
       padding: 0;
-      border: 0;
-      border-radius: 50%;
-      background: transparent;
-      color: #f4f6fb;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, .04);
+      color: #eef2ff;
       font-size: 12px;
+      font-weight: 700;
       line-height: 1;
       cursor: pointer;
       display: grid;
       place-items: center;
-      transition: background .12s, transform .12s;
+      transition: background .12s, border-color .12s, transform .1s;
     }
-    .menu button:hover { background: rgba(129, 140, 248, .28); transform: scale(1.1); }
+    .menu button:hover {
+      background: rgba(129, 140, 248, .28);
+      border-color: rgba(129, 140, 248, .55);
+      transform: translateY(-1px);
+    }
+    .menu button.active {
+      background: rgba(129, 140, 248, .42);
+      border-color: rgba(165, 180, 252, .85);
+      color: #fff;
+    }
+    .menu button svg {
+      width: 13px;
+      height: 13px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .stage:has(.menu:not([hidden])) .bubble,
+    .stage:has(.menu:not([hidden])) .busy-tag { opacity: 0 !important; }
+    .stage.fs-hidden { opacity: 0; pointer-events: none; transition: opacity .22s; }
+    .cat-scale {
+      transform: scale(var(--cat-scale, 1));
+      transform-origin: center bottom;
+      transition: transform .18s ease-out;
+    }
+    .cat-sprite.skin-ginger { filter: hue-rotate(128deg) saturate(1.65) brightness(1.04); }
+    .cat-sprite.skin-cream { filter: hue-rotate(138deg) saturate(0.85) brightness(1.14); }
+    .cat-sprite.skin-black { filter: saturate(0.18) brightness(0.42) contrast(1.22); }
+    .cat-sprite.skin-white { filter: saturate(0.12) brightness(1.28) contrast(0.95); }
+    .cat-sprite.skin-mint { filter: hue-rotate(-95deg) saturate(1.15) brightness(1.05); }
+    .glasses {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 11px;
+      line-height: 1;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .25s;
+      z-index: 5;
+      filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .4));
+    }
+    .cat.focus-mode:not(.sleep) .glasses { opacity: 0.92; }
     .particles {
       position: absolute;
       inset: 0;
@@ -88,6 +143,20 @@
     }
     .toy[hidden] { display: none; }
 
+    .cat-shadow {
+      position: absolute;
+      bottom: 3px;
+      left: 50%;
+      width: 44px;
+      height: 8px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse at center, rgba(15, 20, 35, .42) 0%, rgba(15, 20, 35, 0) 72%);
+      transform: translateX(-50%) scaleX(1);
+      pointer-events: none;
+      z-index: 2;
+      transition: opacity .12s;
+    }
+
     .cat {
       position: relative;
       width: 64px;
@@ -111,7 +180,7 @@
       width: 64px;
       height: 64px;
       background-image: url("pet-cat.png");
-      background-size: 896px 64px;
+      background-size: 1024px 64px;
       background-repeat: no-repeat;
       background-position: 0 0;
       transform-origin: center bottom;
@@ -174,20 +243,39 @@
 <body>
   <div id="stage" class="stage">
     <div id="menu" class="menu" hidden>
-      <button id="actFeed" type="button" title="Угостить рыбкой">🐟</button>
-      <button id="actPlay" type="button" title="Поиграть с клубком">🧶</button>
-      <button id="actSleep" type="button" title="Дремать / разбудить">💤</button>
-      <button id="actOpen" type="button" title="Открыть Memory Log">📊</button>
-      <button id="actHide" type="button" title="Скрыть котика">✕</button>
+      <div class="menu-row">
+        <button id="actFeed" type="button" title="Угостить рыбкой">🐟</button>
+        <button id="actPlay" type="button" title="Поиграть с клубком">🧶</button>
+        <button id="actMonitor" type="button" title="Перепрыгнуть на другой монитор" hidden>🖥️</button>
+        <button id="actSleep" type="button" title="Дремать / разбудить">💤</button>
+        <button id="actOpen" type="button" title="Открыть Memory Log">📊</button>
+        <button id="actHide" type="button" title="Скрыть котика">✕</button>
+      </div>
+      <div class="menu-row">
+        <button id="actSkin" type="button" title="Сменить окрас">🎨</button>
+        <button id="actSize" type="button" title="Размер (S / M / L)">M</button>
+        <button id="actChase" type="button" title="Охота за курсором">🖱️</button>
+        <button id="actPerch" type="button" title="Сидеть на краю активного окна" aria-label="Сидеть на краю окна">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="3" width="12" height="10" rx="1.8"/>
+            <line x1="2" y1="6.5" x2="14" y2="6.5"/>
+          </svg>
+        </button>
+        <button id="actFsHide" type="button" title="Прятаться в полноэкранных окнах">🙈</button>
+      </div>
     </div>
     <div id="particles" class="particles"></div>
     <span id="toy" class="toy" hidden></span>
-    <div id="cat" class="cat" title="Клик — реакция · 2×клик — рыбка · Тянуть — перенести · ПКМ — меню">
+    <span id="catShadow" class="cat-shadow" aria-hidden="true"></span>
+    <div id="cat" class="cat" title="Клик — реакция · 2×клик — рыбка · 3×клик — тыгыдык · Тянуть — перенести (на любой монитор) · ПКМ — меню">
       <span id="bubble" class="bubble"></span>
       <span id="busyTag" class="busy-tag"></span>
       <span class="zzz">zZ</span>
-      <div class="cat-flip">
-        <div class="cat-sprite" aria-hidden="true"></div>
+      <div class="cat-scale">
+        <div class="cat-flip">
+          <span class="glasses" aria-hidden="true">👓</span>
+          <div class="cat-sprite" aria-hidden="true"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -203,24 +291,128 @@
     const particles = document.getElementById("particles");
     const toyEl = document.getElementById("toy");
     const menu = document.getElementById("menu");
+    const catShadow = document.getElementById("catShadow");
+    const actMonitor = document.getElementById("actMonitor");
     const actSleep = document.getElementById("actSleep");
+    const actSkin = document.getElementById("actSkin");
+    const actSize = document.getElementById("actSize");
+    const actChase = document.getElementById("actChase");
+    const actPerch = document.getElementById("actPerch");
+    const actFsHide = document.getElementById("actFsHide");
 
-    const PHRASES_IDLE = ["мяу!", "мур~", "всё ок", "чай?", "погладь меня"];
-    const PHRASES_PURR = ["муррр~", "хорошо…", "ещё! ♥", "мур-мур"];
+    const SKINS = [
+      { id: "lavender", label: "сиреневый" },
+      { id: "ginger", label: "рыжий" },
+      { id: "cream", label: "кремовый" },
+      { id: "black", label: "чёрный" },
+      { id: "white", label: "белый" },
+      { id: "mint", label: "мятный" },
+    ];
+    const SIZES = [
+      { id: "S", scale: 0.78 },
+      { id: "M", scale: 1.0 },
+      { id: "L", scale: 1.22 },
+    ];
+
+    let skinIdx = Math.max(0, SKINS.findIndex((s) => s.id === localStorage.getItem("petSkin")));
+    let sizeIdx = Math.max(0, SIZES.findIndex((s) => s.id === (localStorage.getItem("petSize") || "M")));
+    let chaseEnabled = localStorage.getItem("petChase") === "1";
+    let perchEnabled = localStorage.getItem("petPerch") === "1";
+    let fsHideEnabled = localStorage.getItem("petFsHide") !== "0"; // по умолчанию вкл
+    let isFullscreen = false;
+    let envCursor = null;
+    let envActiveRect = null;
+    let groomUntil = 0;
+    let yawnUntil = 0;
+    let lastBreakHintAt = 0;
+    let lastNightHintAt = 0;
+    let lastMorningHintAt = 0;
+    let lastSavedPosAt = 0;
+
+    function applyAppearance() {
+      const skin = SKINS[skinIdx] || SKINS[0];
+      for (const s of SKINS) catSprite.classList.remove(`skin-${s.id}`);
+      if (skin.id !== "lavender") catSprite.classList.add(`skin-${skin.id}`);
+      actSkin.title = `Окрас: ${skin.label}`;
+
+      const sz = SIZES[sizeIdx] || SIZES[1];
+      cat.style.setProperty("--cat-scale", String(sz.scale));
+      actSize.textContent = sz.id;
+      actSize.title = `Размер: ${sz.id}`;
+
+      actChase.classList.toggle("active", chaseEnabled);
+      actPerch.classList.toggle("active", perchEnabled);
+      actFsHide.classList.toggle("active", fsHideEnabled);
+      stage.classList.toggle("fs-hidden", fsHideEnabled && isFullscreen);
+    }
+    applyAppearance();
+
+    function savePetPosition() {
+      const now = performance.now();
+      if (now - lastSavedPosAt < 2500) return;
+      lastSavedPosAt = now;
+      try {
+        localStorage.setItem("petLastPos", JSON.stringify({ x: Math.round(x), y: Math.round(winY) }));
+      } catch {}
+    }
+
+    function getPerchTarget() {
+      const curMon = currentMonitor();
+      if (!perchEnabled || !envActiveRect || dragging || isBusy) return null;
+      const [l, t, r] = envActiveRect;
+      const scale = curMon.scale || 1;
+      const perchY = t - Math.round(124 * scale);
+      const minPerchX = Math.max(curMon.min_x, Math.round(l));
+      const maxPerchX = Math.min(curMon.max_x, Math.round(r - 160 * scale));
+      // Садимся на верхний край окна, если он виден на текущем мониторе и выше панели задач.
+      if (
+        maxPerchX > minPerchX + 24 * scale &&
+        perchY >= curMon.top_y &&
+        perchY <= curMon.floor_y - 44 * scale
+      ) {
+        return { y: perchY, minX: minPerchX, maxX: maxPerchX };
+      }
+      return null;
+    }
+
+    function targetFloorY() {
+      const p = getPerchTarget();
+      return p ? p.y : currentMonitor().floor_y;
+    }
+
+    function isLateNight() {
+      const h = new Date().getHours();
+      return h >= 23 || h < 6;
+    }
+
+    function isMorning() {
+      const h = new Date().getHours();
+      return h >= 6 && h < 10;
+    }
+
+    const PHRASES_IDLE = ["мяу!", "мур~", "всё ок", "чай?", "погладь меня", "мур-мур?"];
+    const PHRASES_PURR = ["муррр~", "хорошо…", "ещё! ♥", "мур-мур", "обожаю тебя ♥"];
+    const PHRASES_MONITOR = ["новый экран! 🖥️", "путешествую~", "тут уютно!", "осматриваюсь!"];
     const PHRASES_BY_CAT = {
-      work: ["фокус! 💻", "продуктивно!", "не забывай отдыхать"],
-      study: ["учимся 📚", "умничка!", "так держать!"],
-      games: ["вперёд! 🎮", "тащи!", "удачи!"],
-      entertainment: ["приятного просмотра 🍿", "отдыхаем~"],
-      communication: ["кто-то пишет 💬", "привет всем!"],
+      work: ["фокус! 💻", "продуктивно!", "не забывай отдыхать", "классный темп!"],
+      study: ["учимся 📚", "умничка!", "так держать!", "всё получится!"],
+      games: ["вперёд! 🎮", "тащи!", "удачи!", "гг!"],
+      entertainment: ["приятного просмотра 🍿", "отдыхаем~", "уютно!"],
+      communication: ["кто-то пишет 💬", "привет всем!", "хороший чат!"],
     };
 
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
-    let bounds = [0, 800, 500];
+    let monitors = [{ min_x: 0, max_x: 800, top_y: 0, floor_y: 500, scale: 1 }];
+    let activeMonIdx = 0;
+    let lastPaused = null;
     let x = 200;
     let winY = 500;
     let dir = 1;
+    let currentSpeed = 0;
+    let gaitPhase = 0;
+    let lastStepHalf = 0;
+    let affection = 0;
     let isPaused = false;
     let isBusy = false;
     let busyPct = 0;
@@ -236,6 +428,7 @@
     let zoomiesUntil = 0;
     let hopUntil = 0;
     let stretchUntil = 0;
+    let turnAnimUntil = 0;
     let landAnimUntil = 0;
     let idleUntil = 0;
     let blinkUntil = 0;
@@ -244,6 +437,155 @@
     let lastRub = null;
     let lastParticleAt = 0;
     let hoverLean = 0;
+
+    function setDir(nextDir) {
+      if (nextDir !== dir) {
+        dir = nextDir;
+        turnAnimUntil = performance.now() + 140;
+      }
+    }
+
+    function monitorCenterX(m) {
+      return (m.min_x + m.max_x) / 2;
+    }
+
+    function monitorWidthPx(m) {
+      return m.max_x - m.min_x + 160 * (m.scale || 1);
+    }
+
+    function monitorAt(px, py) {
+      if (!monitors.length) return { idx: 0, mon: { min_x: 0, max_x: 800, top_y: 0, floor_y: 500, scale: 1 } };
+      let bestIdx = 0;
+      let bestScore = Infinity;
+      for (let i = 0; i < monitors.length; i++) {
+        const m = monitors[i];
+        const dx = px < m.min_x ? m.min_x - px : px > m.max_x ? px - m.max_x : 0;
+        const dy = py < m.top_y ? m.top_y - py : py > m.floor_y ? py - m.floor_y : 0;
+        const score = dx * dx + dy * dy + Math.abs(px - monitorCenterX(m)) * 0.001;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      return { idx: bestIdx, mon: monitors[bestIdx] };
+    }
+
+    function adjacentMonitor(curIdx, stepDir) {
+      const cur = monitors[curIdx];
+      if (!cur || monitors.length < 2) return -1;
+      const curW = 160 * (cur.scale || 1);
+      const curLeft = cur.min_x;
+      const curRight = cur.max_x + curW;
+      const curBottom = cur.floor_y + 128 * (cur.scale || 1);
+      let best = -1;
+      let bestGap = Infinity;
+      for (let i = 0; i < monitors.length; i++) {
+        if (i === curIdx) continue;
+        const m = monitors[i];
+        const mW = 160 * (m.scale || 1);
+        const mLeft = m.min_x;
+        const mRight = m.max_x + mW;
+        const mBottom = m.floor_y + 128 * (m.scale || 1);
+        // Вертикальное перекрытие рабочих областей
+        const overlapY = Math.min(curBottom, mBottom) - Math.max(cur.top_y, m.top_y);
+        if (overlapY < 64) continue;
+        const gap = stepDir > 0 ? mLeft - curRight : curLeft - mRight;
+        if (gap >= -48 && gap <= 80 && Math.abs(gap) < bestGap) {
+          bestGap = Math.abs(gap);
+          best = i;
+        }
+      }
+      return best;
+    }
+
+    function virtualBounds() {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const m of monitors) {
+        if (m.min_x < minX) minX = m.min_x;
+        if (m.max_x > maxX) maxX = m.max_x;
+        if (m.top_y < minY) minY = m.top_y;
+        if (m.floor_y > maxY) maxY = m.floor_y;
+      }
+      if (!Number.isFinite(minX)) return { minX: 0, maxX: 800, minY: 0, maxY: 500 };
+      return { minX, maxX, minY, maxY };
+    }
+
+    function checkMonitorArrival(newIdx, announce = true) {
+      if (newIdx !== activeMonIdx) {
+        activeMonIdx = newIdx;
+        if (announce && monitors.length > 1 && !bubble.classList.contains("show")) {
+          showBubble(PHRASES_MONITOR[Math.floor(Math.random() * PHRASES_MONITOR.length)], 1300);
+          spawnParticle("✨", "#38bdf8");
+        }
+      }
+    }
+
+    function hopToNextMonitor() {
+      menu.hidden = true;
+      if (monitors.length < 2) return;
+      wakeUp();
+      const nextIdx = (activeMonIdx + 1) % monitors.length;
+      const target = monitors[nextIdx];
+      setDir(monitorCenterX(target) >= x ? 1 : -1);
+      activeMonIdx = nextIdx;
+      x = Math.round(monitorCenterX(target));
+      winY = Math.max(target.top_y, target.floor_y - Math.round(90 * (target.scale || 1)));
+      falling = true;
+      bounced = false;
+      fallVx = 0;
+      fallVy = 0;
+      movePetWindow(x, winY);
+      wakeLoop();
+      spawnParticle("✨", "#38bdf8");
+      showBubble(PHRASES_MONITOR[Math.floor(Math.random() * PHRASES_MONITOR.length)], 1300);
+    }
+
+    function currentMonitor() {
+      return monitors[activeMonIdx] || monitors[0];
+    }
+
+    // Движение по горизонтали с переходом на соседний монитор (если он есть).
+    function stepHorizontal(stepPx, announce = true) {
+      let nextX = x + stepPx;
+      const curIdx = activeMonIdx;
+      const cur = monitors[curIdx] || monitors[0];
+      if (stepPx > 0 && nextX > cur.max_x) {
+        const rightIdx = adjacentMonitor(curIdx, 1);
+        if (rightIdx >= 0) {
+          x = nextX;
+          const midRight = monitors[rightIdx];
+          if (x >= midRight.min_x) checkMonitorArrival(rightIdx, announce);
+          return true;
+        }
+        x = cur.max_x;
+        setDir(-1);
+        return false;
+      }
+      if (stepPx < 0 && nextX < cur.min_x) {
+        const leftIdx = adjacentMonitor(curIdx, -1);
+        if (leftIdx >= 0) {
+          x = nextX;
+          const midLeft = monitors[leftIdx];
+          if (x <= midLeft.max_x) checkMonitorArrival(leftIdx, announce);
+          return true;
+        }
+        x = cur.min_x;
+        setDir(1);
+        return false;
+      }
+      x = nextX;
+      return true;
+    }
+
+    // Плавная подстройка высоты при переходе между мониторами разного разрешения.
+    function glideFloor(targetY, dt) {
+      const diff = targetY - winY;
+      if (Math.abs(diff) <= 1.2) {
+        winY = targetY;
+      } else {
+        winY += diff * Math.min(1, dt * 10);
+      }
+    }
 
     // Физика перетаскивания и падения
     let dragStart = null;
@@ -380,32 +722,117 @@
     async function syncState() {
       if (document.hidden) return;
       try {
-        const [b, ctx] = await Promise.all([
-          invoke("pet_bounds"),
+        const [ms, ctx] = await Promise.all([
+          invoke("pet_monitors").catch(async () => {
+            const b = await invoke("pet_bounds");
+            return [{ min_x: b[0], max_x: b[1], top_y: 0, floor_y: b[2], scale: window.devicePixelRatio || 1 }];
+          }),
           invoke("pet_context"),
         ]);
-        bounds = b;
-        if (!dragging && !falling) {
-          winY = b[2];
+        if (Array.isArray(ms) && ms.length > 0) {
+          monitors = ms;
+          actMonitor.hidden = monitors.length < 2;
+          const hit = monitorAt(x, winY);
+          activeMonIdx = hit.idx;
+          if (!dragging && !falling) {
+            // Зажимаем в пределах монитора, только если текущий монитор отключили.
+            const cur = hit.mon;
+            const leftAdj = adjacentMonitor(activeMonIdx, -1) >= 0;
+            const rightAdj = adjacentMonitor(activeMonIdx, 1) >= 0;
+            if (!leftAdj && x < cur.min_x) x = cur.min_x;
+            if (!rightAdj && x > cur.max_x) x = cur.max_x;
+          }
         }
         petCtx = ctx;
-        isPaused = Boolean(ctx.paused);
+        const nextPaused = Boolean(ctx.paused);
+        if (lastPaused !== null && nextPaused !== lastPaused && !manualSleep) {
+          if (nextPaused) {
+            showBubble("пауза… вздремну zZ", 1400);
+          } else {
+            stretchUntil = performance.now() + 500;
+            showBubble("снова в деле! ✨", 1300);
+            wakeLoop();
+          }
+        }
+        lastPaused = nextPaused;
+        isPaused = nextPaused;
         if (!ctx.paused && !ctx.inactive) {
           workStreakSecs += 5;
         } else {
           workStreakSecs = 0;
         }
+
+        // Очки фокуса на работе / учёбе
+        const isFocus = ctx.current_category === "work" || ctx.current_category === "study";
+        cat.classList.toggle("focus-mode", isFocus && !ctx.paused);
+
+        // Напоминалка о перерыве раз в 60 мин непрерывной работы (без спама)
+        const nowMs = Date.now();
+        if (workStreakSecs >= 3600 && nowMs - lastBreakHintAt > 45 * 60 * 1000 && !manualSleep && !isBusy) {
+          lastBreakHintAt = nowMs;
+          idleUntil = performance.now() + 4500;
+          yawnUntil = performance.now() + 1100;
+          showBubble("перерыв? чай ☕", 3200);
+          spawnParticle("☕", "#fbbf24");
+          wakeLoop();
+        } else if (isLateNight() && nowMs - lastNightHintAt > 30 * 60 * 1000 && !manualSleep && !isBusy) {
+          lastNightHintAt = nowMs;
+          yawnUntil = performance.now() + 1100;
+          showBubble("поздно уже… 🌙", 2600);
+        } else if (isMorning() && lastMorningHintAt === 0 && !manualSleep) {
+          lastMorningHintAt = nowMs;
+          showBubble("доброе утро! ☀️", 2400);
+        }
+
+        savePetPosition();
       } catch {}
     }
 
+    // Опрос курсора / активного окна / полноэкранного режима только когда включены соответствующие опции.
+    let envTimer = null;
+    async function pollEnv() {
+      if (!document.hidden && (chaseEnabled || perchEnabled || fsHideEnabled)) {
+        try {
+          const env = await invoke("pet_env");
+          envCursor = env.cursor || null;
+          envActiveRect = env.active_rect || null;
+          const nextFs = Boolean(env.fullscreen);
+          if (nextFs !== isFullscreen) {
+            isFullscreen = nextFs;
+            stage.classList.toggle("fs-hidden", fsHideEnabled && isFullscreen);
+          }
+        } catch {}
+      }
+      const nextMs = chaseEnabled ? 120 : (perchEnabled || fsHideEnabled ? 900 : 3000);
+      envTimer = setTimeout(pollEnv, nextMs);
+    }
+    pollEnv();
+
     setInterval(syncState, 5000);
     syncState().then(() => {
-      x = Math.round((bounds[0] + bounds[1]) / 2);
-      winY = bounds[2];
+      let restored = false;
+      try {
+        const raw = localStorage.getItem("petLastPos");
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) {
+            const hit = monitorAt(saved.x, saved.y);
+            activeMonIdx = hit.idx;
+            x = clamp(saved.x, hit.mon.min_x, hit.mon.max_x);
+            winY = hit.mon.floor_y;
+            restored = true;
+          }
+        }
+      } catch {}
+      if (!restored) {
+        const cur = currentMonitor();
+        x = Math.round(monitorCenterX(cur));
+        winY = cur.floor_y;
+      }
       movePetWindow(x, winY);
     });
 
-    // Адаптивный цикл: 60 FPS в динамике/падении, ~22 FPS при ходьбе, ~4.5 FPS в простое/сне.
+    // Адаптивный цикл: 60 FPS в движении/физике/играх, ~4.5 FPS в простое/сне.
     let lastRafAt = performance.now();
     let loopTimer = null;
     let rafId = 0;
@@ -420,7 +847,7 @@
       if (mode === "fast") {
         rafId = requestAnimationFrame(tick);
       } else {
-        const delay = mode === "walk" ? 42 : mode === "hidden" ? 1000 : 220;
+        const delay = mode === "hidden" ? 1000 : mode === "calm" ? 45 : 220;
         loopTimer = setTimeout(() => {
           loopTimer = null;
           rafId = requestAnimationFrame(tick);
@@ -440,17 +867,44 @@
       if (!document.hidden) wakeLoop();
     });
 
+    function applyGait(stepPx, scale, isFastRun) {
+      // Фаза шага привязана к реально пройденной дистанции, чтобы 8 кадров ходьбы совпадали с движением.
+      const strideLen = (isFastRun ? 38 : 30) * scale;
+      gaitPhase += Math.abs(stepPx) / strideLen * Math.PI;
+      const s = Math.sin(gaitPhase);
+      const bounce = Math.abs(s);
+      const halfStep = Math.floor(gaitPhase / Math.PI);
+      const frame = Math.floor(((gaitPhase / (Math.PI * 2)) % 1) * 8) % 8;
+
+      // Лёгкий дополнительный подскок и наклон поверх уже нарисованного цикла из 8 кадров.
+      const txY = -bounce * (isFastRun ? 3.2 : 1.0);
+      const rot = s * (isFastRun ? 2.8 : 0.9) + (isFastRun ? 1.8 : 0.0);
+      const stretch = (bounce - 0.5) * (isFastRun ? 0.08 : 0.025);
+      const sX = 1 - stretch * 0.7;
+      const sY = 1 + stretch;
+
+      if (halfStep !== lastStepHalf) {
+        lastStepHalf = halfStep;
+        if (isFastRun && Math.random() < 0.75) {
+          spawnParticle("💨", "#94a3b8", -dir * 14);
+        }
+      }
+      return { frame, txY, rot, sX, sY };
+    }
+
     function tick(now) {
       rafId = 0;
       const maxDt = falling ? 0.05 : 0.08;
       const dt = Math.min(maxDt, Math.max(0.001, (now - lastRafAt) / 1000));
       lastRafAt = now;
 
-      if (!document.hidden) {
-        const scale = window.devicePixelRatio || 1;
-        const [minX, maxX, floorY] = bounds;
+      if (!document.hidden && !(fsHideEnabled && isFullscreen)) {
+        const curMon = currentMonitor();
+        const scale = curMon.scale || window.devicePixelRatio || 1;
+        const floorY = targetFloorY();
+        const vb = virtualBounds();
 
-        let frame = 6;
+        let frame = 8;
         let tiltDeg = hoverLean;
         let spriteTxY = 0;
         let spriteRot = 0;
@@ -460,6 +914,12 @@
         if (now < hopUntil) {
           const p = 1 - (hopUntil - now) / 260;
           spriteTxY -= Math.sin(p * Math.PI) * 12;
+        }
+        if (now < turnAnimUntil) {
+          const p = 1 - (turnAnimUntil - now) / 140;
+          const sq = Math.sin(p * Math.PI) * 0.1;
+          scaleX *= 1 - sq;
+          scaleY *= 1 + sq * 0.7;
         }
         if (now < landAnimUntil) {
           const p = 1 - (landAnimUntil - now) / 320;
@@ -475,7 +935,7 @@
 
         if (dragging) {
           cat.classList.remove("sleep");
-          frame = Math.floor(now / 130) % 2 === 0 ? 12 : 13;
+          frame = Math.floor(now / 130) % 2 === 0 ? 14 : 15;
           const flipSign = dir < 0 ? -1 : 1;
           tiltDeg = clamp(dragVx / (45 * scale), -18, 18) * flipSign;
           spriteRot = Math.sin(now / 90) * 3;
@@ -486,30 +946,34 @@
           x += fallVx * dt;
           winY += fallVy * dt;
 
-          if (x <= minX) {
-            x = minX;
+          const hit = monitorAt(x, winY);
+          const fallFloor = hit.mon.floor_y;
+          if (hit.idx !== activeMonIdx) activeMonIdx = hit.idx;
+
+          if (x <= vb.minX) {
+            x = vb.minX;
             fallVx = Math.abs(fallVx) * 0.5;
-            dir = 1;
-          } else if (x >= maxX) {
-            x = maxX;
+            setDir(1);
+          } else if (x >= vb.maxX) {
+            x = vb.maxX;
             fallVx = -Math.abs(fallVx) * 0.5;
-            dir = -1;
+            setDir(-1);
           }
 
           const flipSign = dir < 0 ? -1 : 1;
           tiltDeg = clamp(fallVx / (45 * scale), -18, 18) * flipSign;
-          frame = floorY - winY < 38 * scale ? 12 : (Math.floor(now / 115) % 2 === 0 ? 13 : 12);
+          frame = fallFloor - winY < 38 * scale ? 14 : (Math.floor(now / 115) % 2 === 0 ? 15 : 14);
 
-          if (winY >= floorY) {
+          if (winY >= fallFloor) {
             if (!bounced && fallVy > 420 * scale) {
-              winY = floorY;
+              winY = fallFloor;
               fallVy = -fallVy * 0.24;
               fallVx *= 0.65;
               bounced = true;
               landAnimUntil = now + 180;
               spawnParticle("💨", "#94a3b8");
             } else {
-              winY = floorY;
+              winY = fallFloor;
               falling = false;
               fallVx = 0;
               fallVy = 0;
@@ -523,7 +987,7 @@
           movePetWindow(x, winY);
         } else if (toy) {
           cat.classList.remove("sleep");
-          winY = floorY;
+          glideFloor(floorY, dt);
           if (now > toy.until) {
             toy = null;
             toyEl.hidden = true;
@@ -532,28 +996,45 @@
             if (toy.x <= 18) { toy.x = 18; toy.vx = Math.abs(toy.vx); }
             else if (toy.x >= 142) { toy.x = 142; toy.vx = -Math.abs(toy.vx); }
             toyEl.style.left = `${toy.x}px`;
-            dir = toy.x >= 80 ? 1 : -1;
-            x = clamp(x + dir * 72 * scale * dt, minX, maxX);
-            frame = Math.floor(now / 85) % 6;
+            setDir(toy.x >= 80 ? 1 : -1);
+            const targetSpd = dir * 82 * scale;
+            currentSpeed += (targetSpd - currentSpeed) * Math.min(1, dt * 8);
+            const moved = currentSpeed * dt;
+            stepHorizontal(moved, true);
+            const g = applyGait(moved, scale, true);
+            frame = g.frame;
+            spriteTxY += g.txY;
+            spriteRot += g.rot;
+            scaleX *= g.sX;
+            scaleY *= g.sY;
             if (Math.random() < 1.2 * dt) {
               hopUntil = now + 260;
               spawnParticle("✨", "#fbbf24", toy.x - 80);
             }
-            if (now < hopUntil) frame = 12;
-            movePetWindow(x, floorY);
+            if (now < hopUntil) frame = 14;
+            movePetWindow(x, winY);
           } else if (toy.kind === "fish") {
             const dx = toy.x - 80;
             if (Math.abs(dx) > 4) {
-              const step = Math.sign(dx) * 58 * scale * dt;
-              dir = Math.sign(dx);
+              const targetSpd = Math.sign(dx) * 62 * scale;
+              currentSpeed += (targetSpd - currentSpeed) * Math.min(1, dt * 9);
+              const step = currentSpeed * dt;
+              setDir(Math.sign(dx));
               toy.x -= step / scale;
               toyEl.style.left = `${toy.x}px`;
-              x = clamp(x + step, minX, maxX);
-              frame = Math.floor(now / 95) % 6;
-              movePetWindow(x, floorY);
+              stepHorizontal(step, false);
+              const g = applyGait(step, scale, false);
+              frame = g.frame;
+              spriteTxY += g.txY;
+              spriteRot += g.rot;
+              scaleX *= g.sX;
+              scaleY *= g.sY;
+              movePetWindow(x, winY);
             } else {
+              currentSpeed = 0;
               toy = null;
               toyEl.hidden = true;
+              affection = Math.min(99, affection + 2);
               happyUntil = now + 1800;
               hopUntil = now + 260;
               spawnParticle("♥", "#f472b6");
@@ -561,52 +1042,177 @@
               showBubble("ням! вкуснятина~", 1500);
             }
           }
+        } else if (!menu.hidden) {
+          // Пока открыто ПКМ-меню, котик стоит на месте — кнопки не уезжают из-под курсора.
+          currentSpeed = 0;
+          frame = manualSleep || isPaused ? 12 : 8;
         } else if ((isPaused || manualSleep) && !isBusy) {
+          currentSpeed = 0;
           cat.classList.add("sleep");
-          winY = floorY;
-          frame = Math.floor(now / 900) % 2 === 0 ? 10 : 11;
+          glideFloor(floorY, dt);
+          frame = Math.floor(now / 900) % 2 === 0 ? 12 : 13;
           const breath = Math.sin(now / 450) * 0.025;
           scaleX *= 1 + breath;
           scaleY *= 1 - breath;
+          movePetWindow(x, winY);
         } else {
           cat.classList.remove("sleep");
-          winY = floorY;
+          glideFloor(floorY, dt);
 
           if (now < zoomiesUntil) {
-            x += dir * 165 * scale * dt;
-            if (x >= maxX) { x = maxX; dir = -1; }
-            else if (x <= minX) { x = minX; dir = 1; }
-            frame = Math.floor(now / 52) % 6;
-            spriteTxY -= Math.abs(Math.sin(now / 55)) * 3.5;
-            spriteRot = Math.sin(now / 55) * 3.5;
-            if (Math.random() < 3.5 * dt) spawnParticle("💨", "#94a3b8", -dir * 14);
-            movePetWindow(x, floorY);
+            const targetSpd = dir * 175 * scale;
+            currentSpeed += (targetSpd - currentSpeed) * Math.min(1, dt * 10);
+            const moved = currentSpeed * dt;
+            stepHorizontal(moved, true);
+            const g = applyGait(moved, scale, true);
+            frame = g.frame;
+            spriteTxY += g.txY;
+            spriteRot += g.rot;
+            scaleX *= g.sX;
+            scaleY *= g.sY;
+            movePetWindow(x, winY);
           } else if (now < purrUntil || now < happyUntil) {
-            frame = Math.floor(now / 280) % 2 === 0 ? 8 : 9;
+            currentSpeed *= Math.max(0, 1 - dt * 10);
+            frame = Math.floor(now / 280) % 2 === 0 ? 10 : 11;
             spriteRot = Math.sin(now / 130) * 2.2;
+            movePetWindow(x, winY);
           } else if (now < idleUntil && !isBusy) {
-            if (now >= nextBlinkAt) {
-              blinkUntil = now + 160;
-              nextBlinkAt = now + 2600 + Math.random() * 1900;
+            // Плавная остановка при переходе в режим ожидания
+            currentSpeed *= Math.max(0, 1 - dt * 9);
+            if (Math.abs(currentSpeed) > 3 * scale) {
+              const moved = currentSpeed * dt;
+              stepHorizontal(moved, true);
+              const g = applyGait(moved, scale, false);
+              frame = g.frame;
+              spriteTxY += g.txY * 0.5;
+              spriteRot += g.rot * 0.5;
+            } else {
+              currentSpeed = 0;
+              if (now < groomUntil) {
+                frame = 10;
+                spriteRot = Math.sin(now / 120) * 5;
+                scaleY *= 0.96 + Math.sin(now / 120) * 0.03;
+                if (Math.random() < 1.8 * dt) spawnParticle("🫧", "#7dd3fc", dir * 8);
+              } else if (now < yawnUntil) {
+                frame = 9;
+                const p = 1 - (yawnUntil - now) / 1100;
+                const k = Math.sin(p * Math.PI);
+                scaleX *= 1 + 0.08 * k;
+                scaleY *= 1 + 0.1 * k;
+                spriteRot = -3 * k;
+              } else {
+                if (now >= nextBlinkAt) {
+                  blinkUntil = now + 160;
+                  nextBlinkAt = now + 2600 + Math.random() * 1900;
+                }
+                frame = now < blinkUntil ? 9 : 8;
+                if (now >= stretchUntil && Math.random() < 0.2 * dt) {
+                  stretchUntil = now + 550;
+                } else if (now >= groomUntil && Math.random() < 0.08 * dt) {
+                  groomUntil = now + 1900;
+                } else if (now >= yawnUntil && Math.random() < (isLateNight() ? 0.12 : 0.04) * dt) {
+                  yawnUntil = now + 1100;
+                  if (isLateNight() && Math.random() < 0.45) spawnParticle("💤", "#818cf8");
+                } else if (now >= hopUntil && Math.random() < 0.06 * dt) {
+                  hopUntil = now + 260;
+                  spawnParticle("♪", "#818cf8");
+                }
+              }
             }
-            frame = now < blinkUntil ? 7 : 6;
-            if (now >= stretchUntil && Math.random() < 0.22 * dt) {
-              stretchUntil = now + 550;
-            }
+            movePetWindow(x, winY);
           } else {
-            x += dir * 36 * scale * dt;
-            if (x >= maxX) { x = maxX; dir = -1; }
-            else if (x <= minX) { x = minX; dir = 1; }
-            else if (!isBusy && Math.random() < 0.22 * dt) {
-              idleUntil = now + 1800 + Math.random() * 1400;
+            // Определение целевой скорости: помощь виджету, охота за курсором, или обычная прогулка
+            const perch = getPerchTarget();
+            let desiredDir = dir;
+            let baseSpd = 42;
+            let cheeringAtWidget = false;
+
+            if (isBusy) {
+              // Бежим к правому краю помогать виджету; дойдя — останавливаемся и «болеем» рядом!
+              const goalX = curMon.max_x - 8 * scale;
+              if (x < goalX - 6 * scale) {
+                desiredDir = 1;
+                baseSpd = 82;
+              } else {
+                x = Math.min(x, curMon.max_x);
+                desiredDir = 1;
+                baseSpd = 0;
+                cheeringAtWidget = true;
+              }
+            } else if (chaseEnabled && envCursor) {
+              const catCx = x + 80 * scale;
+              const diff = envCursor[0] - catCx;
+              if (Math.abs(diff) > 28 * scale) {
+                desiredDir = diff >= 0 ? 1 : -1;
+                baseSpd = Math.abs(diff) > 240 * scale ? 115 : 68;
+              } else {
+                baseSpd = 0;
+                if (now >= hopUntil && Math.random() < 0.9 * dt) {
+                  hopUntil = now + 260;
+                  happyUntil = now + 900;
+                  spawnParticle("✨", "#fbbf24");
+                }
+              }
+            } else if (perch) {
+              // Гуляем по верхней кромке активного окна
+              if (x <= perch.minX) desiredDir = 1;
+              else if (x >= perch.maxX) desiredDir = -1;
+              baseSpd = 34;
+            } else if (petCtx.current_category === "games") {
+              baseSpd = 54;
+            } else if (petCtx.current_category === "entertainment") {
+              baseSpd = 28;
+            } else if (isLateNight()) {
+              baseSpd = 24;
+            } else if (isMorning()) {
+              baseSpd = 50;
             }
-            frame = Math.floor(now / 105) % 6;
-            spriteTxY -= Math.abs(Math.sin(now / 110)) * 1.4;
-            movePetWindow(x, floorY);
+            setDir(desiredDir);
+
+            const targetSpd = dir * baseSpd * scale;
+            currentSpeed += (targetSpd - currentSpeed) * Math.min(1, dt * (cheeringAtWidget ? 14 : 6));
+            const prevX = x;
+            const moved = currentSpeed * dt;
+            if (!cheeringAtWidget && Math.abs(moved) > 0.05) {
+              stepHorizontal(moved, !chaseEnabled);
+              if (perch && !chaseEnabled) {
+                if (x < perch.minX) { x = perch.minX; setDir(1); }
+                else if (x > perch.maxX) { x = perch.maxX; setDir(-1); }
+              }
+            }
+            const actualMoved = x - prevX;
+
+            if (!isBusy && !chaseEnabled && Math.random() < (isLateNight() ? 0.36 : 0.2) * dt) {
+              idleUntil = now + (isLateNight() ? 3200 : 1900) + Math.random() * 1600;
+            }
+            if (cheeringAtWidget) {
+              currentSpeed = 0;
+              frame = Math.floor(now / 260) % 2 === 0 ? 10 : 11;
+              spriteRot = Math.sin(now / 140) * 2.8;
+              if (Math.random() < 1.4 * dt) spawnParticle("✨", "#38bdf8", 12);
+            } else if (Math.abs(actualMoved) > 0.15) {
+              const g = applyGait(actualMoved, scale, isBusy || baseSpd >= 90);
+              frame = g.frame;
+              spriteTxY += g.txY;
+              spriteRot += g.rot;
+              scaleX *= g.sX;
+              scaleY *= g.sY;
+            } else {
+              currentSpeed = 0;
+              frame = 8;
+            }
+            movePetWindow(x, winY);
           }
 
-          if (now < hopUntil) frame = 12;
+          if (now < hopUntil) frame = 14;
         }
+
+        // Динамическая тень под лапками: сжимается и бледнеет в прыжке/падении.
+        const airHeight = Math.max(0, (currentMonitor().floor_y - winY) / scale - spriteTxY);
+        const shadowScale = clamp(1 - airHeight / 95, 0.35, 1);
+        const shadowAlpha = clamp(1 - airHeight / 110, 0.15, 1);
+        catShadow.style.transform = `translateX(-50%) scaleX(${shadowScale.toFixed(2)})`;
+        catShadow.style.opacity = shadowAlpha.toFixed(2);
 
         cat.classList.toggle("flip", dir < 0);
         catFlip.style.setProperty("--tilt", `${tiltDeg.toFixed(2)}deg`);
@@ -616,8 +1222,10 @@
       }
 
       let mode = "idle";
-      if (document.hidden) {
+      if (document.hidden || (fsHideEnabled && isFullscreen)) {
         mode = "hidden";
+      } else if (!menu.hidden) {
+        mode = "idle";
       } else if (
         dragging ||
         falling ||
@@ -626,11 +1234,15 @@
         now < hopUntil ||
         now < landAnimUntil ||
         now < stretchUntil ||
-        now < blinkUntil
+        now < turnAnimUntil ||
+        now < groomUntil ||
+        now < yawnUntil ||
+        now < blinkUntil ||
+        (!(isPaused || manualSleep) && (now >= idleUntil || Math.abs(currentSpeed) > 2))
       ) {
         mode = "fast";
-      } else if (now < purrUntil || now < happyUntil || (!(isPaused || manualSleep) && now >= idleUntil)) {
-        mode = "walk";
+      } else if (now < purrUntil || now < happyUntil) {
+        mode = "calm";
       }
       scheduleNext(mode);
     }
@@ -651,12 +1263,16 @@
       lastRub = { x: e.clientX, y: e.clientY };
       if (rubDist > 42) {
         rubDist = 0;
+        affection = Math.min(99, affection + 1);
         const now = performance.now();
         purrUntil = now + 1200;
         wakeLoop();
         if (now - lastParticleAt > 360) {
           lastParticleAt = now;
           spawnParticle("♥", "#f472b6");
+          if (affection >= 5 && affection % 3 === 0) {
+            spawnParticle("✨", "#fbbf24", 12);
+          }
         }
         if (!bubble.classList.contains("show")) {
           showBubble(PHRASES_PURR[Math.floor(Math.random() * PHRASES_PURR.length)], 1200);
@@ -710,9 +1326,11 @@
           dragVx = ((e.screenX - oldest.sx) * scale) / dt;
           dragVy = ((e.screenY - oldest.sy) * scale) / dt;
         }
-        const [minX, maxX, floorY] = bounds;
-        x = clamp(dragStart.wx + dx, minX, maxX);
-        winY = clamp(dragStart.wy + dy, 0, floorY);
+        const vb = virtualBounds();
+        x = clamp(dragStart.wx + dx, vb.minX, vb.maxX);
+        winY = clamp(dragStart.wy + dy, vb.minY, vb.maxY);
+        const hit = monitorAt(x, winY);
+        activeMonIdx = hit.idx;
         movePetWindow(x, winY);
       }
     });
@@ -738,10 +1356,12 @@
       cat.classList.remove("drag");
       try { cat.releasePointerCapture(e.pointerId); } catch {}
       if (wasDragging) {
-        const scale = window.devicePixelRatio || 1;
-        const [minX, maxX, floorY] = bounds;
-        x = clamp(x, minX, maxX);
-        if (winY < floorY - 2) {
+        const hit = monitorAt(x, winY);
+        activeMonIdx = hit.idx;
+        const target = hit.mon;
+        const scale = target.scale || window.devicePixelRatio || 1;
+        x = clamp(x, target.min_x, target.max_x);
+        if (winY < target.floor_y - 2) {
           falling = true;
           bounced = false;
           fallVx = clamp(dragVx * 0.45, -550 * scale, 550 * scale);
@@ -749,10 +1369,10 @@
           wakeLoop();
           showBubble("лечу~ 🙀", 1200);
         } else {
-          winY = floorY;
+          winY = target.floor_y;
           landAnimUntil = performance.now() + 300;
           wakeLoop();
-          movePetWindow(x, floorY);
+          movePetWindow(x, target.floor_y);
           showBubble("приземлился!", 1000);
         }
         return;
@@ -798,10 +1418,59 @@
     stage.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       actSleep.textContent = manualSleep ? "☀️" : "💤";
+      actMonitor.hidden = monitors.length < 2;
       menu.hidden = !menu.hidden;
+      if (!menu.hidden) {
+        currentSpeed = 0;
+        bubble.classList.remove("show");
+      } else {
+        wakeLoop();
+      }
+    });
+    stage.addEventListener("pointerdown", (e) => {
+      if (!menu.hidden && !menu.contains(e.target)) {
+        menu.hidden = true;
+        wakeLoop();
+      }
     });
     document.getElementById("actFeed").onclick = spawnFish;
     document.getElementById("actPlay").onclick = startYarnPlay;
+    actMonitor.onclick = hopToNextMonitor;
+    actSkin.onclick = () => {
+      skinIdx = (skinIdx + 1) % SKINS.length;
+      localStorage.setItem("petSkin", SKINS[skinIdx].id);
+      applyAppearance();
+      showBubble(`окрас: ${SKINS[skinIdx].label}`, 1200);
+    };
+    actSize.onclick = () => {
+      sizeIdx = (sizeIdx + 1) % SIZES.length;
+      localStorage.setItem("petSize", SIZES[sizeIdx].id);
+      applyAppearance();
+      showBubble(`размер: ${SIZES[sizeIdx].id}`, 1000);
+    };
+    actChase.onclick = () => {
+      chaseEnabled = !chaseEnabled;
+      localStorage.setItem("petChase", chaseEnabled ? "1" : "0");
+      applyAppearance();
+      if (chaseEnabled) { wakeUp(); idleUntil = 0; wakeLoop(); }
+      showBubble(chaseEnabled ? "охота за мышкой! 🖱️" : "отдыхаю от охоты", 1200);
+    };
+    actPerch.onclick = () => {
+      perchEnabled = !perchEnabled;
+      localStorage.setItem("petPerch", perchEnabled ? "1" : "0");
+      applyAppearance();
+      idleUntil = 0;
+      clearTimeout(envTimer);
+      pollEnv();
+      wakeLoop();
+      showBubble(perchEnabled ? "лезу на окно! 🪟" : "обратно на панель", 1200);
+    };
+    actFsHide.onclick = () => {
+      fsHideEnabled = !fsHideEnabled;
+      localStorage.setItem("petFsHide", fsHideEnabled ? "1" : "0");
+      applyAppearance();
+      showBubble(fsHideEnabled ? "прячусь в полноэкране" : "всегда на виду", 1200);
+    };
     actSleep.onclick = () => {
       menu.hidden = true;
       if (manualSleep) {

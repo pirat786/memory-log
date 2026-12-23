@@ -8,6 +8,7 @@ use ml_core::sessions::LEGACY_IDLE_SECS;
 use ml_core::{ActivityEvent, Bookmark, Category, ClipEntry, Goal, ProcSample, Sample, SearchHit, SystemSample, Timestamp};
 use rusqlite::{params, Connection};
 
+mod compact;
 pub mod sync;
 
 /// Миграции применяются по порядку; номер версии хранится в `PRAGMA user_version`.
@@ -27,10 +28,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/011_sync.sql"),
     include_str!("../migrations/012_clipboard_images.sql"),
     include_str!("../migrations/013_urls.sql"),
+    include_str!("../migrations/014_intervals_and_proc_names.sql"),
 ];
 const ADD_IDLE_SECONDS: &str = include_str!("../migrations/007_idle_secs.sql");
 const ACTIVITY_SCHEMA_VERSION: usize = 8;
 const IDLE_COMPAT_SCHEMA_VERSION: usize = 9;
+const COMPACT_SCHEMA_VERSION: usize = 14;
 const BREAK_EVENT: u8 = 1;
 const IDLE_EVENT: u8 = 2;
 
@@ -154,6 +157,7 @@ impl Storage {
         conn.pragma_update(None, "cache_size", -2000)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         let applied: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let mut needs_vacuum = false;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
             let tx = conn.transaction()?;
             let version = i + 1;
@@ -176,44 +180,92 @@ impl Storage {
             if needs_idle_compat {
                 tx.execute_batch(sql)?;
             }
+            if version == COMPACT_SCHEMA_VERSION {
+                compact::migrate_v14_compact_and_normalize(&tx)?;
+                if applied > 0 {
+                    needs_vacuum = true;
+                }
+            }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
+        }
+        if needs_vacuum {
+            let _ = conn.execute_batch("VACUUM;");
         }
         Ok(Self { conn })
     }
 
     pub fn insert_sample(&self, s: &Sample) -> Result<()> {
+        self.insert_sample_id(s)?;
+        Ok(())
+    }
+
+    pub fn insert_sample_id(&self, s: &Sample) -> Result<i64> {
         let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO samples (ts, app, title, idle_secs, url) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO samples (ts, app, title, idle_secs, url, end_ts) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
         )?;
         stmt.execute(params![s.ts, s.app, s.title, s.idle_secs, s.url.as_deref().unwrap_or("")])?;
-        Ok(())
+        Ok(self.conn.last_insert_rowid())
     }
 
     pub fn insert_activity_break(&self, ts: Timestamp) -> Result<()> {
-        self.insert_activity_event(ts, BREAK_EVENT)
-    }
-
-    pub fn insert_activity_idle(&self, ts: Timestamp) -> Result<()> {
-        self.insert_activity_event(ts, IDLE_EVENT)
-    }
-
-    fn insert_activity_event(&self, ts: Timestamp, kind: u8) -> Result<()> {
-        let mut stmt = self.conn.prepare_cached("INSERT INTO samples (ts, app, title, is_break) VALUES (?1, '', '', ?2)")?;
-        stmt.execute(params![ts, kind])?;
+        self.insert_activity_event(ts, BREAK_EVENT)?;
         Ok(())
     }
 
+    pub fn insert_activity_idle(&self, ts: Timestamp) -> Result<()> {
+        self.insert_activity_event(ts, IDLE_EVENT)?;
+        Ok(())
+    }
+
+    pub fn insert_activity_idle_id(&self, ts: Timestamp) -> Result<i64> {
+        self.insert_activity_event(ts, IDLE_EVENT)
+    }
+
+    /// Продлевает уже открытый интервал активности вместо создания дублирующей строки.
+    pub fn extend_sample(&self, rowid: i64, end_ts: Timestamp) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(
+            "UPDATE samples SET end_ts = ?1 WHERE rowid = ?2",
+        )?;
+        stmt.execute(params![end_ts, rowid])?;
+        Ok(())
+    }
+
+    pub fn vacuum(&self) -> Result<()> {
+        self.conn.execute_batch("VACUUM;")?;
+        Ok(())
+    }
+
+    fn insert_activity_event(&self, ts: Timestamp, kind: u8) -> Result<i64> {
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO samples (ts, app, title, is_break, end_ts) VALUES (?1, '', '', ?2, 0)",
+        )?;
+        stmt.execute(params![ts, kind])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     pub fn activity_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ActivityEvent>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT ts, app, title, idle_secs, url, is_break FROM samples WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, rowid")?;
-        let rows = stmt.query_map(params![from, to], |row| match row.get::<_, u8>(5)? {
-            0 => Ok(ActivityEvent::Window(read_sample(row)?)),
-            IDLE_EVENT => Ok(ActivityEvent::Idle(row.get(0)?)),
-            _ => Ok(ActivityEvent::Break(row.get(0)?)),
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ts, app, title, idle_secs, url, is_break, end_ts
+             FROM samples WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, rowid",
+        )?;
+        let mut out = Vec::new();
+        let rows = stmt.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, Timestamp>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u32>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, u8>(5)?,
+                row.get::<_, Timestamp>(6)?,
+            ))
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        for r in rows {
+            let (ts, app, title, idle_secs, url, kind, end_ts) = r?;
+            compact::push_interval_events(&mut out, ts, end_ts, kind, app, title, idle_secs, url);
+        }
+        Ok(out)
     }
 
     pub fn idle_minutes(&self) -> Result<u32> {
@@ -296,7 +348,8 @@ impl Storage {
 
     pub fn last_sample(&self) -> Result<Option<Sample>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT ts, app, title, idle_secs, url FROM samples WHERE is_break = 0 ORDER BY ts DESC, rowid DESC LIMIT 1",
+            "SELECT CASE WHEN end_ts > ts THEN end_ts ELSE ts END, app, title, idle_secs, url
+             FROM samples WHERE is_break = 0 ORDER BY ts DESC, rowid DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map([], read_sample)?;
         Ok(rows.next().transpose()?)
@@ -534,11 +587,15 @@ impl Storage {
                 s.ts, s.cpu_pct, s.mem_pct, s.mem_used_mb, s.net_rx as i64, s.net_tx as i64,
                 s.disk_free_gb, s.battery_pct, s.on_battery, s.temp_c, s.uptime_s as i64
             ])?;
+            let mut name_ins = tx.prepare_cached("INSERT OR IGNORE INTO proc_names (name) VALUES (?1)")?;
+            let mut name_get = tx.prepare_cached("SELECT id FROM proc_names WHERE name = ?1")?;
             let mut proc_stmt = tx.prepare_cached(
-                "INSERT INTO proc_samples (ts, name, cpu, mem_mb) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO proc_samples (ts, name_id, cpu, mem_mb) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for p in procs {
-                proc_stmt.execute(params![p.ts, p.name, p.cpu_pct, p.mem_mb])?;
+                name_ins.execute(params![p.name])?;
+                let name_id: i64 = name_get.query_row(params![p.name], |r| r.get(0))?;
+                proc_stmt.execute(params![p.ts, name_id, p.cpu_pct, p.mem_mb])?;
             }
         }
         tx.commit()?;
@@ -569,9 +626,13 @@ impl Storage {
     }
 
     pub fn procs_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<ProcSample>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT ts, name, cpu, mem_mb FROM proc_samples WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT p.ts, n.name, p.cpu, p.mem_mb
+             FROM proc_samples p
+             JOIN proc_names n ON n.id = p.name_id
+             WHERE p.ts >= ?1 AND p.ts < ?2
+             ORDER BY p.ts",
+        )?;
         let rows = stmt.query_map(params![from, to], |r| {
             Ok(ProcSample { ts: r.get(0)?, name: r.get(1)?, cpu_pct: r.get(2)?, mem_mb: r.get(3)? })
         })?;
@@ -612,9 +673,11 @@ impl Storage {
             return Ok(vec![]);
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT app, title, MIN(ts), MAX(ts), COUNT(*), COALESCE(MAX(NULLIF(url, '')), '') FROM samples
+            "SELECT app, title, MIN(ts), MAX(CASE WHEN end_ts > ts THEN end_ts ELSE ts END), COUNT(*),
+                    COALESCE(MAX(NULLIF(url, '')), '')
+             FROM samples
              WHERE is_break = 0 AND idle_secs < ?1 AND app != ?2
-             GROUP BY app, title ORDER BY MAX(ts) DESC",
+             GROUP BY app, title ORDER BY MAX(CASE WHEN end_ts > ts THEN end_ts ELSE ts END) DESC",
         )?;
         let rows = stmt.query_map(params![LEGACY_IDLE_SECS, HIDDEN_APP], |r| {
             Ok(SearchHit {
@@ -697,6 +760,18 @@ impl Storage {
         )?;
         self.conn.execute("DELETE FROM system_samples WHERE ts < ?1", params![system_before])?;
         self.conn.execute("DELETE FROM proc_samples WHERE ts < ?1", params![procs_before])?;
+        // Даунсемплинг старых метрик: последние 7 дней — 10с, 7..30 дней — 1 мин, 30..180 дней — 5 мин.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if now > 30 * 86_400 {
+            let cut_7d = now - 7 * 86_400;
+            let cut_30d = now - 30 * 86_400;
+            let _ = compact::downsample_system(&self.conn, system_before, cut_30d, 300);
+            let _ = compact::downsample_system(&self.conn, cut_30d.max(system_before), cut_7d, 60);
+            let _ = compact::downsample_procs(&self.conn, procs_before.max(cut_30d), cut_7d, 60);
+        }
         Ok(())
     }
 }
@@ -914,5 +989,68 @@ mod tests {
         assert_eq!(bm[0].url.as_deref(), Some("https://docs.rs/tauri"));
         st.delete_bookmark(200, "updated").unwrap();
         assert!(st.bookmarks_between(0, 300).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_v14_compacts_samples_peers_and_normalizes_procs() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(13).enumerate() {
+            if i + 1 == ACTIVITY_SCHEMA_VERSION {
+                conn.execute("ALTER TABLE samples ADD COLUMN is_break INTEGER NOT NULL DEFAULT 0", []).unwrap();
+            }
+            if i + 1 == IDLE_COMPAT_SCHEMA_VERSION {
+                conn.pragma_update(None, "user_version", i + 1).unwrap();
+                continue;
+            }
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        // 5 consecutive identical heartbeats in samples + 1 break + 2 identical
+        for ts in [10, 25, 40, 55, 70] {
+            conn.execute("INSERT INTO samples (ts, app, title, idle_secs, is_break, url) VALUES (?1, 'code', 'main.rs', 0, 0, '')", params![ts]).unwrap();
+        }
+        conn.execute("INSERT INTO samples (ts, app, title, idle_secs, is_break, url) VALUES (80, '', '', 0, 1, '')", []).unwrap();
+        for ts in [100, 115] {
+            conn.execute("INSERT INTO samples (ts, app, title, idle_secs, is_break, url) VALUES (?1, 'code', 'main.rs', 0, 0, '')", params![ts]).unwrap();
+        }
+        // Legacy peer samples
+        for (pos, ts) in [10, 25, 40, 55].iter().enumerate() {
+            conn.execute("INSERT INTO sync_peer_samples (device, day, position, ts, app, title, idle_secs, kind, url) VALUES ('p1', 0, ?1, ?2, 'chrome', 'docs', 0, 0, '')", params![pos as i64, ts]).unwrap();
+        }
+        // Legacy proc_samples with repeated text name
+        for ts in [10, 20, 30] {
+            conn.execute("INSERT INTO proc_samples (ts, name, cpu, mem_mb) VALUES (?1, 'chrome', 5.0, 500)", params![ts]).unwrap();
+        }
+
+        let st = Storage::init(conn).unwrap();
+        let sample_rows: i64 = st.conn.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(sample_rows, 3);
+        let peer_rows: i64 = st.conn.query_row("SELECT COUNT(*) FROM sync_peer_samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(peer_rows, 1);
+        let proc_names_cnt: i64 = st.conn.query_row("SELECT COUNT(*) FROM proc_names", [], |r| r.get(0)).unwrap();
+        assert_eq!(proc_names_cnt, 1);
+        assert_eq!(st.procs_between(0, 50).unwrap().len(), 3);
+        assert_eq!(st.search("code", 10).unwrap()[0].last_ts, 115);
+
+        // Downsample 0..100 into 60s buckets
+        compact::downsample_procs(&st.conn, 0, 100, 60).unwrap();
+        let procs_after = st.procs_between(0, 100).unwrap();
+        assert_eq!(procs_after.len(), 1);
+        assert_eq!(procs_after[0].name, "chrome");
+    }
+
+    #[test]
+    fn extend_sample_keeps_one_row_and_expands_for_sessionize() {
+        let st = Storage::open_in_memory().unwrap();
+        let id = st.insert_sample_id(&sample(1000, "code", "app.rs")).unwrap();
+        st.extend_sample(id, 1300).unwrap();
+        let row_cnt: i64 = st.conn.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(row_cnt, 1);
+        let events = st.activity_between(0, 2000).unwrap();
+        let cat = ml_core::Categorizer::with_defaults();
+        let sessions = ml_core::sessions::sessionize(&events, &cat, (0, 2000));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].start, 1000);
+        assert_eq!(sessions[0].end, 1303);
     }
 }

@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use ml_core::model::{ActivityEvent, Bookmark, CategoryOverride, OverrideScope, Sample, SearchHit};
+use ml_core::model::{ActivityEvent, Bookmark, CategoryOverride, OverrideScope, SearchHit};
 use ml_core::privacy::HIDDEN_APP;
+use ml_core::sessions::{LEGACY_IDLE_SECS, MAX_GAP_SECS};
 use rusqlite::{params, Transaction};
 use serde::{Deserialize, Serialize};
 
-use crate::{opt_url, Result, Storage, BREAK_EVENT, IDLE_EVENT};
+use crate::{compact, opt_url, Result, Storage, BREAK_EVENT, IDLE_EVENT};
 
 pub const DAY_SECONDS: i64 = 86_400;
 pub const META_DAY: i64 = -1;
@@ -158,8 +159,9 @@ impl Storage {
         let tx = self.conn.unchecked_transaction()?;
         remove_shard(&tx, &shard.device, shard.day)?;
         {
-            let mut samples = tx.prepare("INSERT INTO sync_peer_samples VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
-            for (position, event) in shard.events.iter().enumerate() {
+            // Схлопываем подряд идущие одинаковые события (включая старые heartbeat-шарды) в интервалы.
+            let mut coalesced: Vec<(i64, i64, &str, &str, u32, u8, &str)> = Vec::new();
+            for event in &shard.events {
                 let (ts, app, title, idle, kind, url) = match event {
                     ActivityEvent::Window(s) => (
                         s.ts,
@@ -172,7 +174,36 @@ impl Storage {
                     ActivityEvent::Break(ts) => (*ts, "", "", 0, BREAK_EVENT, ""),
                     ActivityEvent::Idle(ts) => (*ts, "", "", 0, IDLE_EVENT, ""),
                 };
-                samples.execute(params![shard.device, shard.day, position, ts, app, title, idle, kind, url])?;
+                let merged = if let Some(last) = coalesced.last_mut() {
+                    let can_merge = kind != BREAK_EVENT
+                        && last.5 == kind
+                        && ts >= last.1
+                        && ts - last.1 <= MAX_GAP_SECS
+                        && last.2 == app
+                        && last.3 == title
+                        && (last.4 >= LEGACY_IDLE_SECS) == (idle >= LEGACY_IDLE_SECS)
+                        && last.6 == url;
+                    if can_merge {
+                        last.1 = ts;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !merged {
+                    coalesced.push((ts, ts, app, title, idle, kind, url));
+                }
+            }
+
+            let mut samples = tx.prepare(
+                "INSERT INTO sync_peer_samples (device, day, position, ts, app, title, idle_secs, kind, url, end_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for (position, (ts, end_ts, app, title, idle, kind, url)) in coalesced.into_iter().enumerate() {
+                let end_val = if end_ts > ts { end_ts } else { 0 };
+                samples.execute(params![shard.device, shard.day, position, ts, app, title, idle, kind, url, end_val])?;
             }
             let mut bookmarks = tx.prepare("INSERT INTO sync_peer_bookmarks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
             for (position, bookmark) in shard.bookmarks.iter().enumerate() {
@@ -224,20 +255,28 @@ impl Storage {
 
     pub fn peer_activity(&self, device: &str, from: i64, to: i64) -> Result<Vec<ActivityEvent>> {
         let mut stmt = self.conn.prepare(
-            "SELECT ts, app, title, idle_secs, url, kind FROM sync_peer_samples WHERE device = ?1 AND ts >= ?2 AND ts < ?3 ORDER BY ts, day, position",
+            "SELECT ts, app, title, idle_secs, url, kind, end_ts
+             FROM sync_peer_samples
+             WHERE device = ?1 AND ts >= ?2 AND ts < ?3
+             ORDER BY ts, day, position",
         )?;
-        let rows = stmt.query_map(params![device, from, to], |r| match r.get::<_, u8>(5)? {
-            BREAK_EVENT => Ok(ActivityEvent::Break(r.get(0)?)),
-            IDLE_EVENT => Ok(ActivityEvent::Idle(r.get(0)?)),
-            _ => Ok(ActivityEvent::Window(Sample {
-                ts: r.get(0)?,
-                app: r.get(1)?,
-                title: r.get(2)?,
-                idle_secs: r.get(3)?,
-                url: opt_url(r.get(4)?),
-            })),
+        let mut out = Vec::new();
+        let rows = stmt.query_map(params![device, from, to], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, u8>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
         })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        for r in rows {
+            let (ts, app, title, idle_secs, url, kind, end_ts) = r?;
+            compact::push_interval_events(&mut out, ts, end_ts, kind, app, title, idle_secs, url);
+        }
+        Ok(out)
     }
 
     pub fn peer_bookmarks(&self, device: &str, from: i64, to: i64) -> Result<Vec<Bookmark>> {
@@ -282,9 +321,11 @@ impl Storage {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT device, app, title, MIN(ts), MAX(ts), COUNT(*), COALESCE(MAX(NULLIF(url, '')), '') FROM sync_peer_samples
+            "SELECT device, app, title, MIN(ts), MAX(CASE WHEN end_ts > ts THEN end_ts ELSE ts END), COUNT(*),
+                    COALESCE(MAX(NULLIF(url, '')), '')
+             FROM sync_peer_samples
              WHERE (?1 IS NULL OR device = ?1) AND kind = 0 AND idle_secs < ?2 AND app != ?3
-             GROUP BY device, app, title ORDER BY MAX(ts) DESC",
+             GROUP BY device, app, title ORDER BY MAX(CASE WHEN end_ts > ts THEN end_ts ELSE ts END) DESC",
         )?;
         let rows = stmt.query_map(params![device, ml_core::sessions::LEGACY_IDLE_SECS, HIDDEN_APP], |r| {
             Ok(PeerHit { device: r.get(0)?, hit: SearchHit {
@@ -309,7 +350,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ml_core::ClipEntry;
+    use ml_core::{ClipEntry, Sample};
 
     fn record(ts: i64, title: &str) -> Sample {
         Sample { ts, app: "editor".into(), title: title.into(), idle_secs: 0, url: None }
