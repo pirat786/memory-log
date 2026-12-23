@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Memory Log",
-  "version": "0.4.13",
   "identifier": "app.memorylog.desktop",
   "build": {
     "frontendDist": "../ui"

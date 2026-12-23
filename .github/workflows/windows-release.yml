@@ -28,15 +28,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(jq -r '.version' app/tauri.conf.json)
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid version in app/tauri.conf.json: $version" >&2
+            echo "Invalid version in Cargo.toml: $version" >&2
             exit 1
           fi
           tag="v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
-            echo "Tag $GITHUB_REF_NAME does not match app/tauri.conf.json ($version)." >&2
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml ($version)." >&2
             exit 1
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
@@ -83,6 +83,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-release
+      - name: Sync workspace version in Cargo.lock
+        run: cargo update --workspace --offline
       - name: Test release source
         run: cargo test --workspace --locked
       - name: Cache JPEG XL tools
@@ -101,9 +103,9 @@ jobs:
         env:
           UPDATE_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
         run: |
-          $version = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $version = "${{ needs.check.outputs.tag }}".Substring(1)
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
-            throw 'app/tauri.conf.json version must be X.Y.Z.'
+            throw 'Cargo.toml workspace.package.version must be X.Y.Z.'
           }
           if (-not $env:UPDATE_PUBLIC_KEY) { throw 'Set the TAURI_SIGNING_PUBLIC_KEY repository variable.' }
           @{
