@@ -220,7 +220,9 @@
 </head>
 <body>
   <div id="stage" class="stage">
+    <canvas id="effects" aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1"></canvas>
     <div id="menu" class="menu" hidden>
+      <button id="actPortal" type="button" title="Прыгнуть в портал">🌀</button>
       <button id="actSkin" type="button" title="Сменить окрас">🎨</button>
       <button id="actSize" type="button" title="Размер (S / M / L)">M</button>
       <button id="actHide" type="button" title="Скрыть котика">✕</button>
@@ -240,6 +242,7 @@
       </div>
     </div>
   </div>
+  <script src="pet-effects.js"></script>
   <script>
     const { invoke } = window.__TAURI__.core;
     const { listen } = window.__TAURI__.event;
@@ -475,24 +478,38 @@
       }
     }
 
-    function hopToNextMonitor() {
+    const effects = createPetEffects(document.getElementById("effects"), cat, catShadow, setFrame);
+
+    function hopToNextMonitor(toPerch = false) {
       menu.hidden = true;
-      if (monitors.length < 2) return;
-      wakeUp();
-      const nextIdx = (activeMonIdx + 1) % monitors.length;
-      const target = monitors[nextIdx];
-      setDir(monitorCenterX(target) >= x ? 1 : -1);
-      activeMonIdx = nextIdx;
-      x = Math.round(monitorCenterX(target));
-      winY = Math.max(target.top_y, target.floor_y - Math.round(90 * (target.scale || 1)));
-      falling = true;
-      bounced = false;
-      fallVx = 0;
-      fallVy = 0;
-      movePetWindow(x, winY);
+      if (dragStart || effects.active) return;
+      wakeUp(false);
+      toy = null;
+      toyEl.hidden = true;
+      falling = chaseEnabled = perchEnabled = false;
+      currentSpeed = zoomiesUntil = idleUntil = 0;
+      bubble.classList.remove("show");
+      const now = performance.now();
+      autoUntil = now + (toPerch ? 9000 + Math.random() * 9000 : 2600);
+      let moved = false;
+      effects.start("portal", now, dir, () => {
+        if (moveInFlight) return false;
+        if (moved) return true;
+        const idx = toPerch ? activeMonIdx : (activeMonIdx + 1) % monitors.length;
+        const target = monitors[idx];
+        const center = monitorCenterX(target);
+        const offset = monitors.length > 1 ? 0 : (target.max_x - target.min_x) * .3;
+        perchEnabled = toPerch;
+        const ledge = getPerchTarget();
+        x = Math.round(ledge ? (ledge.minX + ledge.maxX) / 2 :
+          toPerch ? x : center + (x < center ? offset : -offset));
+        winY = ledge ? ledge.y : target.floor_y;
+        activeMonIdx = idx;
+        moved = true;
+        movePetWindow(x, winY);
+        return false;
+      });
       wakeLoop();
-      spawnParticle("✨", "#38bdf8");
-      showBubble(PHRASES_MONITOR[Math.floor(Math.random() * PHRASES_MONITOR.length)], 1300);
     }
 
     function currentMonitor() {
@@ -592,7 +609,7 @@
     }
 
     function pickNextAction(now) {
-      if (isPaused || isBusy || dragging || falling || toy || !menu.hidden) return;
+      if (isPaused || isBusy || dragStart || falling || toy || !menu.hidden) return;
       if (manualSleep) {
         wakeUp(false);
         return;
@@ -619,10 +636,12 @@
         { act: "play", w: night ? 3 : 10 },
         { act: "snack", w: night ? 4 : 9 },
         { act: "zoomies", w: night ? 2 : 7 },
+        { act: "butterfly", w: night ? 4 : 12 },
+        { act: "tumble", w: 8 },
+        { act: "hop", w: monitors.length > 1 ? 10 : 5 },
       ];
       if (canPerch) pool.push({ act: "perch", w: 14 });
       if (cursorOnMon && !night) pool.push({ act: "chase", w: 11 });
-      if (monitors.length > 1) pool.push({ act: "hop", w: 8 });
 
       const total = pool.reduce((sum, item) => sum + item.w, 0);
       let roll = Math.random() * total;
@@ -684,15 +703,17 @@
         showBubble("поймаю курсор!", 1200);
       } else if (chosen === "perch") {
         autoMode = "perch";
-        perchEnabled = true;
-        autoUntil = now + (9000 + Math.random() * 9000);
+        hopToNextMonitor(true);
         clearTimeout(envTimer);
         pollEnv();
-        showBubble("полежу на окне~", 1300);
       } else if (chosen === "hop") {
         autoMode = "hop";
         hopToNextMonitor();
-        autoUntil = now + 2600;
+      } else if (chosen === "butterfly" || chosen === "tumble") {
+        currentSpeed = 0;
+        bubble.classList.remove("show");
+        effects.start(chosen, now, dir);
+        autoUntil = now + 4000;
       }
       wakeLoop();
     }
@@ -960,8 +981,15 @@
       lastRafAt = now;
 
       if (!document.hidden && !(fsHideEnabled && isFullscreen)) {
-        if (now >= autoUntil) {
+        if (!effects.active && now >= autoUntil) {
           pickNextAction(now);
+        }
+        if (effects.active) {
+          if (effects.tick(now)) {
+            scheduleNext("fast");
+            return;
+          }
+          landAnimUntil = now + 320;
         }
         const curMon = currentMonitor();
         const scale = curMon.scale || window.devicePixelRatio || 1;
@@ -1221,7 +1249,7 @@
               // Гуляем по верхней кромке активного окна
               if (x <= perch.minX) desiredDir = 1;
               else if (x >= perch.maxX) desiredDir = -1;
-              baseSpd = 34;
+              baseSpd = x < perch.minX || x > perch.maxX ? 115 : 34;
             } else if (petCtx.current_category === "games") {
               baseSpd = 54;
             } else if (petCtx.current_category === "entertainment") {
@@ -1240,8 +1268,9 @@
             if (!cheeringAtWidget && Math.abs(moved) > 0.05) {
               stepHorizontal(moved, !chaseEnabled);
               if (perch && !chaseEnabled) {
-                if (x < perch.minX) { x = perch.minX; setDir(1); }
-                else if (x > perch.maxX) { x = perch.maxX; setDir(-1); }
+                // A moving window can leave the cat outside the ledge. Walk back to it.
+                if (prevX >= perch.minX && x < perch.minX) { x = perch.minX; setDir(1); }
+                else if (prevX <= perch.maxX && x > perch.maxX) { x = perch.maxX; setDir(-1); }
               }
             }
             const actualMoved = x - prevX;
@@ -1354,6 +1383,7 @@
 
     cat.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      if (effects.active) effects.clear();
       menu.hidden = true;
       falling = false;
       fallVx = 0;
@@ -1478,9 +1508,10 @@
       }, 210);
     });
 
-    // Контекстное меню по ПКМ: цвет, размер, скрыть.
+    // Контекстное меню по ПКМ: портал, цвет, размер, скрыть.
     stage.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      if (effects.active) effects.clear();
       menu.hidden = !menu.hidden;
       if (!menu.hidden) {
         currentSpeed = 0;
@@ -1495,6 +1526,7 @@
         wakeLoop();
       }
     });
+    document.getElementById("actPortal").onclick = () => hopToNextMonitor();
     actSkin.onclick = () => {
       skinIdx = (skinIdx + 1) % SKINS.length;
       localStorage.setItem("petSkin", SKINS[skinIdx].id);
