@@ -315,8 +315,8 @@ pub fn pet_monitors(app: AppHandle) -> Vec<crate::window::PetMonitor> {
 }
 
 #[tauri::command]
-pub fn pet_env(app: AppHandle) -> crate::window::PetEnv {
-    crate::window::pet_env(&app)
+pub fn pet_env(tracked: Option<[u32; 2]>) -> crate::window::PetEnv {
+    crate::window::pet_env(tracked)
 }
 
 #[tauri::command]

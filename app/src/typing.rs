@@ -14,6 +14,8 @@ mod rerank;
 mod russian;
 #[cfg(windows)]
 mod watch;
+#[cfg(windows)]
+pub(crate) use watch::input_time;
 mod words;
 
 #[derive(Deserialize)]

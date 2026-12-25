@@ -24,7 +24,7 @@ thread_local! {
     static SIGNAL: std::cell::OnceCell<Sender> = const { std::cell::OnceCell::new() };
 }
 
-pub(super) fn input_time() -> Option<u32> {
+pub(crate) fn input_time() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,

@@ -237,11 +237,35 @@ pub struct PetMonitor {
 pub struct PetEnv {
     pub cursor: Option<(i32, i32)>,
     pub active_rect: Option<(i32, i32, i32, i32)>,
+    pub active_window: Option<[u32; 2]>,
+    pub tracked_rect: Option<(i32, i32, i32, i32)>,
+    pub input_time: Option<u32>,
     pub fullscreen: bool,
 }
 
 #[cfg(windows)]
-pub fn pet_env(app: &AppHandle) -> PetEnv {
+fn pet_frame(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    // GetWindowRect includes invisible resize borders above the painted title bar.
+    let mut rect = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        ).is_err() {
+            GetWindowRect(hwnd, &mut rect).ok()?;
+        }
+    }
+    Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+#[cfg(windows)]
+pub fn pet_env(tracked: Option<[u32; 2]>) -> PetEnv {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -253,6 +277,7 @@ pub fn pet_env(app: &AppHandle) -> PetEnv {
     let cursor = unsafe { GetCursorPos(&mut pt).ok().map(|()| (pt.x, pt.y)) };
 
     let mut active_rect = None;
+    let mut active_window = None;
     let mut fullscreen = false;
 
     let fg = unsafe { GetForegroundWindow() };
@@ -277,7 +302,8 @@ pub fn pet_env(app: &AppHandle) -> PetEnv {
                     let w = rc.right - rc.left;
                     let h = rc.bottom - rc.top;
                     if w > 120 && h > 80 {
-                        active_rect = Some((rc.left, rc.top, rc.right, rc.bottom));
+                        active_rect = pet_frame(fg);
+                        active_window = active_rect.map(|_| [fg.0 as u32, pid]);
                         let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
                         let mut mi = MONITORINFO {
                             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -296,13 +322,34 @@ pub fn pet_env(app: &AppHandle) -> PetEnv {
         }
     }
 
-    let _ = app;
-    PetEnv { cursor, active_rect, fullscreen }
+    let tracked_rect = tracked.and_then(|id @ [handle, owner]| {
+        if Some(id) == active_window {
+            return active_rect;
+        }
+        let hwnd = windows::Win32::Foundation::HWND(handle as usize as _);
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid != owner || pid == std::process::id()
+                || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+            {
+                return None;
+            }
+        }
+        pet_frame(hwnd)
+    });
+    PetEnv {
+        cursor, active_rect, active_window, tracked_rect, fullscreen,
+        input_time: crate::typing::input_time(),
+    }
 }
 
 #[cfg(not(windows))]
-pub fn pet_env(_app: &AppHandle) -> PetEnv {
-    PetEnv { cursor: None, active_rect: None, fullscreen: false }
+pub fn pet_env(_tracked: Option<[u32; 2]>) -> PetEnv {
+    PetEnv {
+        cursor: None, active_rect: None, active_window: None, tracked_rect: None,
+        input_time: None, fullscreen: false,
+    }
 }
 
 fn monitor_to_pet(monitor: &tauri::Monitor) -> PetMonitor {

@@ -1,22 +1,17 @@
 // Coordinates are in the pet window's 160 x 128 logical pixels.
 function createPetEffects(canvas, cat, shadow, setFrame) {
   const ctx = canvas.getContext("2d");
+  const sheet = new Image();
+  sheet.src = "pet-cat.png";
+  const scenes = createPetScenes(ctx, sheet);
+  const durations = { ...scenes.durations, portal: 1050, butterfly: 4200, tumble: 1450 };
+  const sprite = cat.querySelector(".cat-sprite");
   const tau = Math.PI * 2;
   const unit = n => Math.max(0, Math.min(1, n));
   const smooth = n => unit(n) ** 2 * (3 - 2 * unit(n));
   let action = null;
 
-  function star(x, y, r, color) {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const a = i * tau / 8;
-      const d = i % 2 ? r * .32 : r;
-      ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d * 1.25);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
+  const { tile, sparkle: star } = scenes;
 
   function pose(frame, height, angle, sx, sy = sx, dx = 0) {
     setFrame(frame);
@@ -31,31 +26,7 @@ function createPetEffects(canvas, cat, shadow, setFrame) {
     ctx.translate(80, 78);
     ctx.scale(size, size);
     ctx.rotate(angle);
-    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, 49);
-    glow.addColorStop(0, "#100d36");
-    glow.addColorStop(.52, "#372183");
-    glow.addColorStop(.7, exit ? "#168ddf" : "#9152ff");
-    glow.addColorStop(.76, "#c8faff");
-    glow.addColorStop(.82, exit ? "#36e4ff88" : "#b683ff99");
-    glow.addColorStop(1, "#695bff00");
-    ctx.fillStyle = glow;
-    ctx.fillRect(-49, -49, 98, 98);
-    ctx.lineCap = "round";
-    for (let j = 0; j < 3; j++) {
-      ctx.rotate(tau / 3);
-      ctx.strokeStyle = "#bdbaff88";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(22, -9, 18, 30, -15, 30);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, 41, .15, 1.48);
-      ctx.strokeStyle = j === 1 ? "#ffccfc" : "#9affff";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      star(41, 0, 4, "#fff");
-    }
+    tile(exit ? "exit" : "portal");
     for (let i = 0; i < 18; i++) {
       const a = i * 2.4 - angle * .55;
       const r = 30 + 16 * Math.sin(i * 7 + angle);
@@ -70,66 +41,71 @@ function createPetEffects(canvas, cat, shadow, setFrame) {
     const spring = Math.sin(Math.PI * unit(t / .25));
     vortex(smooth(t / .34) * smooth((1 - t) / .2), p * 5, exit);
     const k = 1 - pull;
-    pose(t < .24 ? 10 : 14, 18 * pull + 10 * Math.sin(pull * Math.PI),
+    pose(t < .24 ? 6 : 14, 18 * pull + 10 * Math.sin(pull * Math.PI),
       dir * pull * (exit ? -250 : 250), k * (1 + spring * .12), k * (1 - spring * .14));
   }
 
   function butterfly(p, dir) {
     const a = p * tau;
-    const jump = Math.sin(Math.PI * unit((p - .47) / .32));
-    const x = 80 + dir * (32 + 22 * Math.cos(a * 2) + 10 * Math.sin(a));
-    const y = 41 + 13 * Math.sin(a * 3) - jump * 15;
+    const flight = unit((p - .51) / .21);
+    const jump = 4 * flight * (1 - flight);
+    const crouch = smooth((p - .39) / .11) - smooth((p - .5) / .05);
+    const land = Math.sin(Math.PI * unit((p - .72) / .09));
+    const x = 80 + dir * (34 + 14 * Math.cos(a * 2) + 18 * smooth((p - .66) / .25));
+    const y = 52 + 9 * Math.sin(a * 3) - 31 * smooth((p - .6) / .33);
+    const size = smooth(p * 7) * smooth((1 - p) * 6);
     for (let i = 1; i <= 5; i++) {
-      star(x - dir * i * 4, y + i * 2 + Math.sin(a * 4 + i) * 3, 2 - i * .3, "#ffdf80");
+      star(x - dir * i * 4, y + i * 2 + Math.sin(a * 4 + i) * 3, size * (2 - i * .3), "#ffdf80");
     }
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(.4 * Math.cos(a * 2));
-    const size = smooth(p * 7) * smooth((1 - p) * 6);
     ctx.scale(size * (.64 + .35 * Math.cos(15 * a)), size);
-    for (const side of [-1, 1]) {
-      for (const bottom of [false, true]) {
-        ctx.beginPath();
-        ctx.ellipse(side * (bottom ? 4 : 6), bottom ? 4 : -3, bottom ? 4 : 6,
-          bottom ? 3 : 4, side * (bottom ? .4 : -.6), 0, tau);
-        ctx.fillStyle = bottom ? "#ff89b8" : "#ffcc66";
-        ctx.fill();
-        ctx.strokeStyle = "#622f62";
-        ctx.stroke();
-      }
-      star(side * 7, -4, 2, "#fff");
-    }
-    ctx.fillStyle = "#4c2552";
-    ctx.fillRect(-1, -4, 2, 10);
+    tile("butterfly");
     ctx.restore();
-    pose(jump > .05 ? 14 : 10, jump * 24, dir * (4 * Math.sin(2 * a) - jump * 9),
-      1, 1, dir * jump * 9);
+    pose(jump > .05 ? (flight < .55 ? 14 : 15) : land > .6 ? 9 : 6,
+      jump * 28 - 4 * (crouch + land), dir * (3 * Math.sin(2 * a) - jump * 6),
+      1 + .07 * land, 1 - .13 * (crouch + land), dir * jump * 9);
   }
 
   function tumble(p, dir) {
     const t = unit((p - .2) / .64);
     const jump = 4 * t * (1 - t);
-    const squash = .2 * Math.sin(Math.PI * unit(p / .2));
+    const squash = .15 * Math.sin(Math.PI * unit(p / .2)) +
+      .18 * Math.sin(Math.PI * unit((p - .84) / .12));
     for (let i = 0; i < 9; i++) {
       const a = dir * (t * tau - i * .32);
       star(80 + 41 * Math.cos(a), 78 - 13 * jump + 34 * Math.sin(a),
         jump * (5 - i * .49), i % 2 ? "#ffda79" : "#9ffff9");
     }
-    pose(jump > .05 ? 8 : 10, jump * 39, dir * 360 * smooth(t), 1 + squash, 1 - squash);
+    pose(jump > .65 ? 12 : jump > .05 ? 14 : 6, jump * 38 - squash * 30,
+      dir * 360 * smooth(t), 1 + squash, 1 - squash);
   }
 
   function clear() {
     ctx.clearRect(0, 0, 160, 128);
     cat.style.transform = "";
+    cat.style.opacity = "";
     shadow.style.opacity = "";
     shadow.style.transform = "";
     action = null;
   }
 
-  function start(kind, now, dir, relocate) {
-    action = { kind, start: now, dir, relocate, exit: false };
+  function setHidden(hidden, now) {
+    if (!action) return;
+    if (hidden) action.hiddenAt ??= now;
+    else if (action.hiddenAt != null) {
+      action.start += Math.max(0, now - action.hiddenAt);
+      action.hiddenAt = null;
+    }
+  }
+
+  function start(kind, now, dir, relocate, target) {
+    const filter = getComputedStyle(sprite).filter;
+    const size = Number(cat.style.getPropertyValue("--cat-scale")) || 1;
+    action = { kind, start: now, dir, relocate, exit: false, filter, size, target };
     cat.classList.remove("sleep");
-    cat.querySelector(".cat-sprite").style.transform = "";
+    sprite.style.transform = "";
     canvas.width = 160 * Math.ceil(window.devicePixelRatio || 1);
     canvas.height = canvas.width * .8;
     ctx.scale(canvas.width / 160, canvas.width / 160);
@@ -138,10 +114,18 @@ function createPetEffects(canvas, cat, shadow, setFrame) {
   function tick(now) {
     if (!action) return false;
     const { kind, start, dir, exit, relocate } = action;
-    const duration = kind === "portal" ? 850 : kind === "butterfly" ? 2800 : 1050;
+    const duration = durations[kind];
     const p = unit((now - start) / duration);
     ctx.clearRect(0, 0, 160, 128);
-    if (kind === "portal") portal(p, dir, exit);
+    if (!sheet.complete || !sheet.naturalWidth) {
+      clear();
+      return false;
+    }
+    if (scenes.durations[kind]) {
+      scenes.draw(kind, p, dir, action.filter, action.size, action.target);
+      cat.style.opacity = "0";
+      shadow.style.opacity = "0";
+    } else if (kind === "portal") portal(p, dir, exit);
     else if (kind === "butterfly") butterfly(p, dir);
     else tumble(p, dir);
     if (p < 1) return true;
@@ -156,5 +140,5 @@ function createPetEffects(canvas, cat, shadow, setFrame) {
     clear();
     return false;
   }
-  return { start, tick, clear, get active() { return !!action; } };
+  return { start, tick, clear, setHidden, durations, get active() { return !!action; } };
 }
