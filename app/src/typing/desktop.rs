@@ -131,7 +131,7 @@ pub(super) fn plan(cfg: &Settings, source: &str, manual: bool) -> Option<words::
     if word.is_empty() || looks_like_secret(checked) {
         return None;
     }
-    let mut result = if let Some(s) = words::suggest(cfg, word) {
+    let mut result = if let Some(s) = words::suggest_live(cfg, word, !manual && source == word) {
         s
     } else if manual {
         let (text, ru) = crate::sys_tools::win::fix_keyboard_layout_with_target(word);
@@ -466,6 +466,15 @@ mod tests {
         );
         assert!(automatic_edit("не удалять текст", "").is_none());
         assert!(automatic_edit("всё хорошо", "всё хорошо").is_none());
+    }
+
+    #[test]
+    fn live_typing_skips_space_shift_on_unfinished_word() {
+        let cfg = Settings::default();
+        assert!(plan(&cfg, "скок темп ап", false).is_none());
+        assert!(plan(&cfg, "скок темп апа", false).is_none());
+        assert_eq!(plan(&cfg, "на стак ", false).map(|s| s.text), Some("нас так ".into()));
+        assert_eq!(plan(&cfg, "на стак", true).map(|s| s.text), Some("нас так".into()));
     }
 }
 

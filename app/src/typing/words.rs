@@ -208,7 +208,7 @@ fn caps(word: &str) -> Option<String> {
         .then(|| title(word))
 }
 
-fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
+fn russian_phrase(cfg: &Settings, text: &str, pending_tail: bool) -> Option<Suggestion> {
     let mut output = String::with_capacity(text.len());
     let mut tokens = text.split_inclusive(SPACES).peekable();
     let mut parts = Vec::new();
@@ -235,7 +235,9 @@ fn russian_phrase(cfg: &Settings, text: &str) -> Option<Suggestion> {
                     noisy = true;
                     continue;
                 }
-                if tail.chars().all(|c| matches!(c, 'а'..='я' | 'ё')) {
+                if (!pending_tail || next.len() > tail.len())
+                    && tail.chars().all(|c| matches!(c, 'а'..='я' | 'ё'))
+                {
                     if let Some(form) = super::russian::repair_space(&lower, tail) {
                         let fixed = if lower == token { form } else { title(&form) };
                         parts.push((token, &next[tail.len()..], Some(fixed)));
@@ -388,6 +390,10 @@ fn try_layout_plus_typo(cfg: &Settings, word: &str) -> Option<Suggestion> {
 }
 
 pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
+    suggest_live(cfg, word, false)
+}
+
+pub(super) fn suggest_live(cfg: &Settings, word: &str, pending_tail: bool) -> Option<Suggestion> {
     if word.is_empty() || word.len() > 768 {
         return None;
     }
@@ -434,7 +440,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
                 .split_whitespace()
                 .all(|t| russian_token(t) || (t.len() >= 2 && is_en_ru_layout_word(t)))
         {
-            return russian_phrase(cfg, word);
+            return russian_phrase(cfg, word, pending_tail);
         }
         if let Some(index) = word.find(|c: char| matches!(c, 'а'..='я'|'А'..='Я'|'ё'|'Ё')) {
             let prefix = word[..index].trim_end_matches(SPACES);
@@ -449,7 +455,7 @@ pub(super) fn suggest(cfg: &Settings, word: &str) -> Option<Suggestion> {
             }
             let mut text = fix_keyboard_layout_with_target(prefix).0;
             text.push_str(&word[prefix.len()..index]);
-            let fixed = russian_phrase(cfg, tail);
+            let fixed = russian_phrase(cfg, tail, pending_tail);
             text.push_str(fixed.as_ref().map_or(tail, |s| s.text.as_str()));
             return Some(Suggestion {
                 text,
